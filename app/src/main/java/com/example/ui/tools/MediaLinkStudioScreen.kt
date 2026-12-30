@@ -1,8 +1,12 @@
 package com.example.ui.tools
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,11 +29,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.notifications.CaliberNotificationHelper
+import com.example.notifications.MediaDownloadService
 import com.example.tools.*
 import com.example.ui.components.*
 import com.example.ui.theme.SuccessDark
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -58,13 +63,46 @@ fun MediaLinkStudioScreen(
 
     var activeTab by remember { mutableStateOf(MediaStudioTab.LINK) }
 
-    // Download state wired to MediaEngine.download progress (0f..1f)
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
-    var isDownloading by remember { mutableStateOf(false) }
+    // Background foreground-service download state (survives leaving screen/app)
+    val serviceState by MediaDownloadService.state.collectAsState()
+    val isDownloading = serviceState.isDownloading
+    val progressFraction = serviceState.progressFraction
     var isUpdatingEngine by remember { mutableStateOf(false) }
-    var progressFraction by remember { mutableFloatStateOf(0f) }
+    var cookiesLoaded by remember { mutableStateOf(YoutubeDlMediaEngine.hasCookies(context)) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(serviceState.statusText, serviceState.isError, serviceState.isDownloading) {
+        if (serviceState.statusText != null) {
+            statusMsg = serviceState.statusText
+            isError = serviceState.isError
+        }
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    val cookiesPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val res = YoutubeDlMediaEngine.importCookies(context, uri)
+            cookiesLoaded = YoutubeDlMediaEngine.hasCookies(context)
+            val msg = res.fold(
+                onSuccess = { count ->
+                    isError = false
+                    "Imported $count cookies for YouTube verification."
+                },
+                onFailure = { err ->
+                    isError = true
+                    err.localizedMessage ?: "Failed to import cookies.txt."
+                }
+            )
+            statusMsg = msg
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
 
     // Link tab state
     var urlInput by remember { mutableStateOf("") }
@@ -108,30 +146,21 @@ fun MediaLinkStudioScreen(
 
     fun startEngineDownload(targetUrl: String, forceAudioOnly: Boolean = audioOnly, q: String = quality.value) {
         if (isDownloading) return
-        isDownloading = true
-        isError = false
-        progressFraction = 0f
-        statusMsg = "Starting download..."
-        downloadJob = scope.launch {
-            val res = engine.download(
-                url = targetUrl,
-                audioOnly = forceAudioOnly,
-                quality = q,
-                onProgress = { pct -> progressFraction = pct.coerceIn(0f, 1f) }
-            )
-            isDownloading = false
-            isError = res.isFailure
-            statusMsg = res.fold(
-                onSuccess = { file ->
-                    progressFraction = 1f
-                    "Saved ${file.name} (${MediaLinkEngine.formatBytes(file.length())}) to CaliberStudio!"
-                },
-                onFailure = {
-                    if (it is kotlinx.coroutines.CancellationException) "Download cancelled."
-                    else it.localizedMessage ?: "Download failed."
-                }
-            )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !CaliberNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        val label = preview?.title?.takeIf { it.isNotBlank() } ?: "Caliber Download"
+        isError = false
+        statusMsg = "Starting download in background..."
+        MediaDownloadService.start(
+            context = context,
+            url = targetUrl,
+            title = label,
+            audioOnly = forceAudioOnly,
+            quality = q
+        )
     }
 
     LaunchedEffect(sharedUrl) {
@@ -226,12 +255,15 @@ fun MediaLinkStudioScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "Downloading · $pctInt%",
+                            serviceState.statusText ?: "Downloading · $pctInt%",
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         TextButton(
-                            onClick = { downloadJob?.cancel() },
+                            onClick = { MediaDownloadService.cancel(context) },
                             modifier = Modifier.height(48.dp).testTag("media_cancel_download_btn")
                         ) { Text("Cancel") }
                     }
@@ -241,14 +273,6 @@ fun MediaLinkStudioScreen(
                     )
                 }
             }
-        }
-
-        if (statusMsg != null) {
-            Text(
-                statusMsg!!,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isError) MaterialTheme.colorScheme.error else SuccessDark
-            )
         }
 
         if (activeTab == MediaStudioTab.LINK) {
@@ -264,9 +288,9 @@ fun MediaLinkStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.Top
                 ) {
-                    Icon(Icons.Rounded.Share, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.NotificationsActive, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
                     Text(
-                        "Paste or share a direct .mp4/.mp3/.wav/.webm URL or an Internet Archive link to preview and download directly into CaliberStudio.",
+                        "Downloads keep running in the background with a live progress notification and save directly to Movies/Caliber or Music/Caliber.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -307,6 +331,36 @@ fun MediaLinkStudioScreen(
 
             if (loadingPreview) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            if (statusMsg != null && !isDownloading) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = (if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer).copy(alpha = 0.55f),
+                    border = BorderStroke(
+                        1.dp,
+                        (if (isError) MaterialTheme.colorScheme.error else SuccessDark).copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircleOutline,
+                            contentDescription = null,
+                            tint = if (isError) MaterialTheme.colorScheme.error else SuccessDark,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            statusMsg!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
             }
 
             // Video Thumbnail & Title Preview Card
@@ -538,8 +592,48 @@ fun MediaLinkStudioScreen(
                     Text("Update Engine")
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { cookiesPickerLauncher.launch(arrayOf("text/plain", "*/*")) },
+                    enabled = !isDownloading,
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("media_import_cookies_btn")
+                ) {
+                    Icon(
+                        if (cookiesLoaded) Icons.Rounded.VerifiedUser else Icons.Rounded.Key,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (cookiesLoaded) "Cookies Active" else "Import cookies.txt")
+                }
+                if (cookiesLoaded) {
+                    TextButton(
+                        onClick = {
+                            YoutubeDlMediaEngine.clearCookies(context)
+                            cookiesLoaded = false
+                            statusMsg = "Cleared YouTube cookies."
+                            isError = false
+                        },
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Clear")
+                    }
+                }
+            }
         } else {
             // === TAB 2: FREE PUBLIC-DOMAIN VIDEO & AUDIO ARCHIVE (INTERNET ARCHIVE) ===
+            if (statusMsg != null && !isDownloading) {
+                Text(
+                    statusMsg!!,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isError) MaterialTheme.colorScheme.error else SuccessDark
+                )
+            }
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),

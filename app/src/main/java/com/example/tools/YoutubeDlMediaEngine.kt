@@ -1,20 +1,29 @@
 package com.example.tools
 
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
 /**
  * [MediaEngine] implementation backed by youtubedl-android (yt-dlp + FFmpeg).
- * Supports previews and downloads across YouTube and other yt-dlp-supported sites.
+ * Supports automatic YouTube client fallbacks, optional cookies.txt import,
+ * scoped-storage MediaStore publishing (zero storage permissions on Android 10+),
+ * and engine self-updates.
  */
 class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
 
@@ -25,7 +34,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         val targetUrl = MediaLinkEngine.extractFirstUrl(url).trim()
         require(targetUrl.isNotBlank()) { "Paste or share a valid link first." }
 
-        val info = YoutubeDL.getInstance().getInfo(targetUrl)
+        val info = fetchInfoWithFallback(targetUrl)
         val title = info.title?.takeIf { it.isNotBlank() }
             ?: info.fulltitle?.takeIf { it.isNotBlank() }
             ?: "Media"
@@ -48,74 +57,113 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         audioOnly: Boolean,
         quality: String,
         onProgress: (Float) -> Unit
+    ): Result<File> = downloadWithStatus(
+        url = url,
+        audioOnly = audioOnly,
+        quality = quality,
+        onProgress = { pct, _ -> onProgress(pct) }
+    )
+
+    suspend fun downloadWithStatus(
+        url: String,
+        audioOnly: Boolean,
+        quality: String,
+        onProgress: (Float, String) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             ensureInitialized(appContext)
             val targetUrl = MediaLinkEngine.extractFirstUrl(url).trim()
             require(targetUrl.isNotBlank()) { "Paste or share a valid link first." }
 
-            val outputDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "Caliber"
+            val baseTempDir = File(
+                appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.filesDir,
+                "CaliberTemp"
             )
-            if (!outputDir.exists()) {
-                outputDir.mkdirs()
-            }
-
-            val beforeSnapshot = outputDir.listFiles()
-                ?.associate { it.absolutePath to it.lastModified() }
-                .orEmpty()
-            val startedAt = System.currentTimeMillis() - 1_000L
-
-            val request = YoutubeDLRequest(targetUrl).apply {
-                addOption("-o", File(outputDir, "%(title).80s.%(ext)s").absolutePath)
-                addOption("--no-mtime")
-                addOption("--extractor-args", "youtube:player_client=android,ios")
-
-                if (audioOnly) {
-                    addOption("-x")
-                    addOption("--audio-format", "mp3")
-                    addOption("--audio-quality", "0")
-                    addOption("--embed-thumbnail")
-                    addOption("--add-metadata")
-                } else {
-                    val numericHeight = quality.trim().lowercase().removeSuffix("p").toIntOrNull()
-                    val formatSelector = if (numericHeight != null && numericHeight > 0) {
-                        "bestvideo[height<=$numericHeight]+bestaudio/best"
-                    } else {
-                        "bestvideo+bestaudio/best"
-                    }
-                    addOption("-f", formatSelector)
-                    addOption("--merge-output-format", "mp4")
-                }
-            }
-
-            val processId = "caliber-${UUID.randomUUID()}"
-            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
-                if (cause != null) {
-                    runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-                }
-            }
+            val jobDir = File(baseTempDir, UUID.randomUUID().toString()).apply { mkdirs() }
 
             try {
-                YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
-                    if (progress >= 0f) {
-                        onProgress((progress / 100f).coerceIn(0f, 1f))
+                val strategies = buildClientStrategies(targetUrl, appContext)
+                var lastFailure: Throwable? = null
+                var downloadedTemp: File? = null
+
+                for ((index, extractorArgs) in strategies.withIndex()) {
+                    if (index > 0) {
+                        onProgress(0.02f, "Retrying with alternate client (${index + 1}/${strategies.size})...")
+                    } else {
+                        onProgress(0.01f, "Starting download...")
+                    }
+
+                    // Clean partial files from any previous failed attempt
+                    jobDir.listFiles()?.forEach { runCatching { it.delete() } }
+
+                    val request = buildDownloadRequest(
+                        targetUrl = targetUrl,
+                        outputDir = jobDir,
+                        audioOnly = audioOnly,
+                        quality = quality,
+                        extractorArgs = extractorArgs,
+                        cookiesFile = cookiesFile(appContext).takeIf { it.exists() && it.length() > 0L }
+                    )
+
+                    val processId = "caliber-${UUID.randomUUID()}"
+                    val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                        if (cause != null) {
+                            runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                        }
+                    }
+
+                    val attemptResult = try {
+                        YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
+                            if (progress >= 0f) {
+                                val frac = (progress / 100f).coerceIn(0f, 1f)
+                                val status = when {
+                                    line.contains("[ExtractAudio]", true) -> "Converting to MP3..."
+                                    line.contains("[Merger]", true) -> "Merging video & audio..."
+                                    line.contains("[EmbedThumbnail]", true) -> "Embedding cover art..."
+                                    else -> "Downloading · ${(frac * 100f).toInt()}%"
+                                }
+                                onProgress(frac, status)
+                            }
+                        }
+                        Result.success(Unit)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    } finally {
+                        cancelHandle?.dispose()
+                    }
+
+                    if (attemptResult.isSuccess) {
+                        downloadedTemp = findDownloadedFile(
+                            outputDir = jobDir,
+                            preferredExt = if (audioOnly) "mp3" else "mp4"
+                        )
+                        if (downloadedTemp != null) break
+                        lastFailure = IllegalStateException("Download completed, but output file was missing.")
+                        break
+                    } else {
+                        val err = attemptResult.exceptionOrNull()!!
+                        lastFailure = err
+                        if (!shouldRetryWithNextClient(targetUrl, err.message.orEmpty()) || index == strategies.lastIndex) {
+                            throw IllegalStateException(friendlyErrorMessage(err.message.orEmpty()), err)
+                        }
                     }
                 }
+
+                val tempFile = downloadedTemp
+                    ?: throw IllegalStateException(
+                        friendlyErrorMessage(lastFailure?.message.orEmpty()),
+                        lastFailure
+                    )
+
+                onProgress(0.98f, "Saving to Downloads/Caliber...")
+                val finalFile = publishToPublicDownloads(appContext, tempFile, audioOnly)
+                onProgress(1f, "Saved ${finalFile.name}")
+                finalFile
             } finally {
-                cancelHandle?.dispose()
+                runCatching { jobDir.deleteRecursively() }
             }
-
-            val downloadedFile = findDownloadedFile(
-                outputDir = outputDir,
-                beforeSnapshot = beforeSnapshot,
-                startedAt = startedAt,
-                preferredExt = if (audioOnly) "mp3" else "mp4"
-            ) ?: error("Download finished, but output file could not be located in ${outputDir.absolutePath}.")
-
-            onProgress(1f)
-            downloadedFile
         }
     }
 
@@ -130,12 +178,71 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         }
     }
 
-    private fun findDownloadedFile(
+    private fun fetchInfoWithFallback(targetUrl: String): com.yausername.youtubedl_android.mapper.VideoInfo {
+        val strategies = buildClientStrategies(targetUrl, appContext)
+        val cookieFile = cookiesFile(appContext).takeIf { it.exists() && it.length() > 0L }
+        var lastError: Throwable? = null
+
+        for ((index, extractorArgs) in strategies.withIndex()) {
+            val request = YoutubeDLRequest(targetUrl).apply {
+                addOption("--no-playlist")
+                if (extractorArgs != null) {
+                    addOption("--extractor-args", extractorArgs)
+                }
+                if (cookieFile != null) {
+                    addOption("--cookies", cookieFile.absolutePath)
+                }
+            }
+            try {
+                return YoutubeDL.getInstance().getInfo(request)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                lastError = t
+                if (!shouldRetryWithNextClient(targetUrl, t.message.orEmpty()) || index == strategies.lastIndex) {
+                    throw IllegalStateException(friendlyErrorMessage(t.message.orEmpty()), t)
+                }
+            }
+        }
+        throw IllegalStateException(friendlyErrorMessage(lastError?.message.orEmpty()), lastError)
+    }
+
+    private fun buildDownloadRequest(
+        targetUrl: String,
         outputDir: File,
-        beforeSnapshot: Map<String, Long>,
-        startedAt: Long,
-        preferredExt: String
-    ): File? {
+        audioOnly: Boolean,
+        quality: String,
+        extractorArgs: String?,
+        cookiesFile: File?
+    ): YoutubeDLRequest = YoutubeDLRequest(targetUrl).apply {
+        addOption("-o", File(outputDir, "%(title).80s.%(ext)s").absolutePath)
+        addOption("--no-mtime")
+        addOption("--no-playlist")
+        if (extractorArgs != null) {
+            addOption("--extractor-args", extractorArgs)
+        }
+        if (cookiesFile != null) {
+            addOption("--cookies", cookiesFile.absolutePath)
+        }
+        if (audioOnly) {
+            addOption("-x")
+            addOption("--audio-format", "mp3")
+            addOption("--audio-quality", "0")
+            addOption("--embed-thumbnail")
+            addOption("--add-metadata")
+        } else {
+            val numericHeight = quality.trim().lowercase().removeSuffix("p").toIntOrNull()
+            val formatSelector = if (numericHeight != null && numericHeight > 0) {
+                "bestvideo[height<=$numericHeight]+bestaudio/best[height<=$numericHeight]/best"
+            } else {
+                "bestvideo+bestaudio/best"
+            }
+            addOption("-f", formatSelector)
+            addOption("--merge-output-format", "mp4")
+        }
+    }
+
+    private fun findDownloadedFile(outputDir: File, preferredExt: String): File? {
         val candidates = outputDir.listFiles()
             ?.filter { file ->
                 file.isFile &&
@@ -144,17 +251,87 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                     !file.name.endsWith(".temp", ignoreCase = true)
             }
             .orEmpty()
-
-        val createdOrUpdated = candidates.filter { file ->
-            val previousMod = beforeSnapshot[file.absolutePath]
-            previousMod == null || file.lastModified() > previousMod || file.lastModified() >= startedAt
-        }
-
-        return createdOrUpdated
+        return candidates
             .filter { it.extension.equals(preferredExt, ignoreCase = true) }
             .maxByOrNull { it.lastModified() }
-            ?: createdOrUpdated.maxByOrNull { it.lastModified() }
             ?: candidates.maxByOrNull { it.lastModified() }
+    }
+
+    private fun publishToPublicDownloads(context: Context, tempFile: File, audioOnly: Boolean): File {
+        val safeName = tempFile.name
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .ifBlank { "caliber_media.${if (audioOnly) "mp3" else "mp4"}" }
+        val mime = guessMime(tempFile.extension, audioOnly)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val (collection, relDir) = when {
+                mime.startsWith("audio/") -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_MUSIC}/Caliber"
+                mime.startsWith("video/") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_MOVIES}/Caliber"
+                else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_DOWNLOADS}/Caliber"
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(collection, values)
+                ?: throw IllegalStateException("Could not save file to MediaStore.")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(tempFile).use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("Could not open output stream for $safeName.")
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+            // Return a lightweight virtual File handle carrying exact name & length for UI display
+            return File(
+                File(Environment.getExternalStoragePublicDirectory(
+                    when {
+                        mime.startsWith("audio/") -> Environment.DIRECTORY_MUSIC
+                        mime.startsWith("video/") -> Environment.DIRECTORY_MOVIES
+                        else -> Environment.DIRECTORY_DOWNLOADS
+                    }
+                ), "Caliber"),
+                safeName
+            ).let { publicGuess ->
+                if (publicGuess.exists() && publicGuess.length() > 0L) publicGuess else tempFileCopyInfo(context, safeName, tempFile.length())
+            }
+        }
+
+        val publicDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "Caliber"
+        ).apply { if (!exists()) mkdirs() }
+        val destFile = File(publicDir, safeName)
+        FileInputStream(tempFile).use { input ->
+            FileOutputStream(destFile).use { out -> input.copyTo(out) }
+        }
+        return destFile
+    }
+
+    private fun tempFileCopyInfo(context: Context, name: String, sizeBytes: Long): File {
+        val dir = File(context.cacheDir, "last_download_meta").apply { mkdirs() }
+        return object : File(dir, name) {
+            override fun length(): Long = sizeBytes
+        }
+    }
+
+    private fun guessMime(ext: String, audioOnly: Boolean): String = when (ext.lowercase()) {
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "opus", "ogg" -> "audio/ogg"
+        "wav" -> "audio/wav"
+        "flac" -> "audio/flac"
+        "mp4", "m4v" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        else -> if (audioOnly) "audio/mpeg" else "video/mp4"
     }
 
     companion object {
@@ -163,6 +340,8 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         @Volatile
         private var initialized = false
 
+        private const val COOKIES_FILE_NAME = "youtube_cookies.txt"
+
         private fun ensureInitialized(appContext: Context) {
             if (initialized) return
             synchronized(initLock) {
@@ -170,6 +349,81 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                 YoutubeDL.getInstance().init(appContext)
                 FFmpeg.getInstance().init(appContext)
                 initialized = true
+            }
+        }
+
+        fun cookiesFile(context: Context): File =
+            File(context.applicationContext.filesDir, COOKIES_FILE_NAME)
+
+        fun hasCookies(context: Context): Boolean =
+            cookiesFile(context).let { it.exists() && it.length() > 0L }
+
+        fun importCookies(context: Context, uri: Uri): Result<Int> = runCatching {
+            val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: error("Could not read selected file.")
+            val validLines = text.lineSequence().count { line ->
+                val trimmed = line.trim()
+                trimmed.isNotEmpty() && !trimmed.startsWith("#")
+            }
+            require(validLines > 0) { "File appears empty or is not a valid cookies.txt export." }
+            cookiesFile(context).writeText(text)
+            validLines
+        }
+
+        fun clearCookies(context: Context) {
+            runCatching { cookiesFile(context).delete() }
+        }
+
+        private fun isYouTubeUrl(url: String): Boolean {
+            val lower = url.lowercase()
+            return lower.contains("youtube.com") || lower.contains("youtu.be")
+        }
+
+        private fun buildClientStrategies(url: String, context: Context): List<String?> {
+            if (!isYouTubeUrl(url)) return listOf(null)
+            if (hasCookies(context)) {
+                return listOf(
+                    null,
+                    "youtube:player_client=web_safari,mweb",
+                    "youtube:player_client=tv,mweb"
+                )
+            }
+            return listOf(
+                "youtube:player_client=tv,mweb",
+                "youtube:player_client=android_vr,web_safari",
+                "youtube:player_client=mweb,web_safari",
+                null
+            )
+        }
+
+        private fun shouldRetryWithNextClient(url: String, message: String): Boolean {
+            if (!isYouTubeUrl(url)) return false
+            val lower = message.lowercase()
+            return lower.contains("not a bot") ||
+                lower.contains("sign in to confirm") ||
+                lower.contains("sabr") ||
+                lower.contains("missing a url") ||
+                lower.contains("http error 403") ||
+                lower.contains("requested format is not available") ||
+                lower.contains("unable to extract")
+        }
+
+        fun friendlyErrorMessage(raw: String): String {
+            val lower = raw.lowercase()
+            return when {
+                lower.contains("not a bot") || lower.contains("sign in to confirm") ->
+                    "YouTube blocked anonymous access on this network (bot check). Tap 'Import cookies.txt' below, switch Wi-Fi/Mobile Data, or tap 'Update Engine' and retry."
+                lower.contains("sabr") ->
+                    "YouTube returned SABR-only streams for this session. Try importing cookies.txt or tapping 'Update Engine'."
+                lower.contains("requested format is not available") ->
+                    "Requested quality isn't available for this video. Try selecting 'Best' or 'Audio Only (MP3)'."
+                lower.contains("permission denied") || lower.contains("eacces") ->
+                    "Storage write denied. Please update to the latest build and retry."
+                raw.isBlank() -> "Download failed."
+                else -> raw.lines()
+                    .lastOrNull { it.trim().startsWith("ERROR:", ignoreCase = true) }
+                    ?.trim()
+                    ?: raw.take(260)
             }
         }
     }

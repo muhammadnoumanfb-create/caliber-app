@@ -19,6 +19,8 @@ import java.util.Calendar
 
 object CaliberNotificationHelper {
     const val CHANNEL_ID = "caliber_daily_reminders"
+    const val DOWNLOAD_CHANNEL_ID = "caliber_media_downloads"
+    const val DOWNLOAD_DONE_CHANNEL_ID = "caliber_media_downloads_done"
     private const val PREFS_NAME = "caliber_reminder_prefs"
     private const val KEY_ENABLED = "reminder_enabled"
     private const val KEY_HOUR = "reminder_hour"
@@ -30,15 +32,32 @@ object CaliberNotificationHelper {
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val reminderChannel = NotificationChannel(
                 CHANNEL_ID,
                 "Caliber Daily Reminders",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Offline daily challenges, focus breaks, and custom reminders from Caliber."
             }
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.createNotificationChannel(channel)
+            val downloadProgressChannel = NotificationChannel(
+                DOWNLOAD_CHANNEL_ID,
+                "Active Media Downloads",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Shows live download progress so downloads keep running in the background."
+                setShowBadge(false)
+            }
+            val downloadDoneChannel = NotificationChannel(
+                DOWNLOAD_DONE_CHANNEL_ID,
+                "Completed & Failed Downloads",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Alerts when media downloads finish or fail."
+            }
+            nm.createNotificationChannel(reminderChannel)
+            nm.createNotificationChannel(downloadProgressChannel)
+            nm.createNotificationChannel(downloadDoneChannel)
         }
     }
 
