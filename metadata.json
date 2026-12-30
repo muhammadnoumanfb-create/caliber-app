@@ -1,0 +1,6 @@
+{
+  "name": "Caliber",
+  "description": "Precision studio of 100 creator, wallpaper, music, photo, PDF, privacy, and developer tools including Wallpaper Factory (9 offline 4K engines), Mesh Gradient Lab (27 presets), Pattern Wallpapers, Wallpaper Hub (Bing Daily & Wallhaven), Vibe & Ringtone Studio, Waveform Audio Lab, Beat & Lo-Fi Maker, Voice Studio & FX, Media Link Studio, Photo Text Editor (OCR), PDF Studio, Photo Collage Maker, Fancy Fonts (27+ styles), and 300+ Emoji Lab.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
