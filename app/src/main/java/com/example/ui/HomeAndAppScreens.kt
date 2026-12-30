@@ -1,6 +1,18 @@
 package com.example.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.BuildConfig
+import com.example.notifications.MediaDownloadService
+import com.example.tools.AppUpdateInfo
+import com.example.tools.MediaDownloadOptions
+import com.example.tools.MediaDownloadPrefs
+import com.example.tools.checkGitHubUpdate
+import com.example.tools.detectSupportedClipboardUrl
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -359,6 +371,22 @@ private fun ExploreTabContent(
     onOpenTool: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var clipboardUrl by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val found = detectSupportedClipboardUrl(context)
+                val dismissed = MediaDownloadPrefs.getLastDismissedClip(context)
+                clipboardUrl = if (found != null && found != dismissed) found else null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val filtered = remember(searchQuery, selectedCategory) {
         ToolCatalog.search(searchQuery, selectedCategory)
     }
@@ -385,6 +413,59 @@ private fun ExploreTabContent(
         if (searchQuery.isBlank() && selectedCategory == null) {
             item(key = "spotlight") {
                 FeaturedSpotlightStrip(onOpenTool = onOpenTool)
+            }
+        }
+
+        // Smart Clipboard Auto-Detect Pill
+        clipboardUrl?.let { clip ->
+            item(key = "clipboard_detect") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Link copied", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Text(clip, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                val opts = MediaDownloadPrefs.load(context).copy(audioOnly = false)
+                                MediaDownloadService.start(context, clip, "Caliber Download", false, opts.quality, options = opts)
+                                Toast.makeText(context, "Downloading MP4 in background...", Toast.LENGTH_SHORT).show()
+                                MediaDownloadPrefs.setLastDismissedClip(context, clip)
+                                clipboardUrl = null
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) { Text("MP4", maxLines = 1) }
+                        FilledTonalButton(
+                            onClick = {
+                                val opts = MediaDownloadPrefs.load(context).copy(audioOnly = true)
+                                MediaDownloadService.start(context, clip, "Caliber Download", true, "best", options = opts)
+                                Toast.makeText(context, "Downloading MP3 in background...", Toast.LENGTH_SHORT).show()
+                                MediaDownloadPrefs.setLastDismissedClip(context, clip)
+                                clipboardUrl = null
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) { Text("MP3", maxLines = 1) }
+                        IconButton(
+                            onClick = {
+                                MediaDownloadPrefs.setLastDismissedClip(context, clip)
+                                clipboardUrl = null
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp)) }
+                    }
+                }
             }
         }
 
@@ -1028,6 +1109,9 @@ private fun SettingsTabContent(
     val scope = rememberCoroutineScope()
     var isUpdatingEngine by remember { mutableStateOf(false) }
     var engineUpdateStatus by remember { mutableStateOf<String?>(null) }
+    var isCheckingAppUpdate by remember { mutableStateOf(false) }
+    var appUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var appUpdateError by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1224,6 +1308,57 @@ private fun SettingsTabContent(
                         CreditRow(label = "Inspiration", value = "CorentinTh/it-tools (MIT)")
                         CreditRow(label = "Fonts", value = "Bricolage · DM Sans · Fira Code")
                         CreditRow(label = "Stack", value = "Kotlin · Compose · Room · ZXing")
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    OutlinedButton(
+                        onClick = {
+                            if (isCheckingAppUpdate) return@OutlinedButton
+                            isCheckingAppUpdate = true
+                            appUpdateError = null
+                            scope.launch {
+                                val res = checkGitHubUpdate(BuildConfig.VERSION_NAME)
+                                isCheckingAppUpdate = false
+                                res.fold(
+                                    onSuccess = { appUpdateInfo = it },
+                                    onFailure = { appUpdateError = it.localizedMessage ?: "Update check failed." }
+                                )
+                            }
+                        },
+                        enabled = !isCheckingAppUpdate,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_check_app_update_btn")
+                    ) {
+                        if (isCheckingAppUpdate) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Checking GitHub...")
+                        } else {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Check for App Update")
+                        }
+                    }
+
+                    appUpdateError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+
+                    appUpdateInfo?.let { info ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(info.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            Text(info.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.url)))
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) {
+                                Text("Open on GitHub")
+                            }
+                        }
                     }
                 }
             }

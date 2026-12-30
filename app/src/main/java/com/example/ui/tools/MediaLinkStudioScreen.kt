@@ -29,6 +29,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.notifications.CaliberNotificationHelper
 import com.example.notifications.MediaDownloadService
 import com.example.tools.*
@@ -41,6 +44,7 @@ import kotlin.math.roundToInt
 
 private enum class MediaStudioTab(val label: String) {
     LINK("Paste / Share Link"),
+    DOWNLOADS("Downloads"),
     ARCHIVE("Free Video & Audio")
 }
 
@@ -104,12 +108,39 @@ fun MediaLinkStudioScreen(
         }
     }
 
-    // Link tab state
+    // Link tab state (initialized from remembered preferences)
+    val initialPrefs = remember(context) { MediaDownloadPrefs.load(context) }
     var urlInput by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<MediaPreview?>(null) }
     var loadingPreview by remember { mutableStateOf(false) }
-    var audioOnly by remember { mutableStateOf(false) }
-    var quality by remember { mutableStateOf(VideoQualityOption.Q1080) }
+    var audioOnly by remember { mutableStateOf(initialPrefs.audioOnly) }
+    var quality by remember {
+        mutableStateOf(
+            VideoQualityOption.entries.firstOrNull { it.value.equals(initialPrefs.quality, true) }
+                ?: VideoQualityOption.Q1080
+        )
+    }
+    var h264Compatible by remember { mutableStateOf(initialPrefs.h264Compatible) }
+    var isPlaylist by remember { mutableStateOf(false) }
+    var embedSubs by remember { mutableStateOf(initialPrefs.embedSubs) }
+    var skipSponsors by remember { mutableStateOf(initialPrefs.skipSponsors) }
+    var showClipSection by remember { mutableStateOf(false) }
+    var clipStart by remember { mutableStateOf("") }
+    var clipEnd by remember { mutableStateOf("") }
+    var clipboardUrl by remember { mutableStateOf<String?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val found = detectSupportedClipboardUrl(context)
+                val dismissed = MediaDownloadPrefs.getLastDismissedClip(context)
+                clipboardUrl = if (found != null && found != dismissed && found != urlInput.trim()) found else null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Free Archive tab state (Internet Archive, zero API key)
     var archiveType by remember { mutableStateOf(ArchiveMediaType.VIDEO) }
@@ -145,21 +176,33 @@ fun MediaLinkStudioScreen(
     }
 
     fun startEngineDownload(targetUrl: String, forceAudioOnly: Boolean = audioOnly, q: String = quality.value) {
-        if (isDownloading) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !CaliberNotificationHelper.hasNotificationPermission(context)
         ) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        val opts = MediaDownloadOptions(
+            audioOnly = forceAudioOnly,
+            quality = q,
+            h264Compatible = h264Compatible,
+            isPlaylist = isPlaylist,
+            clipStart = clipStart.trim(),
+            clipEnd = clipEnd.trim(),
+            embedSubs = embedSubs,
+            skipSponsors = skipSponsors
+        )
+        MediaDownloadPrefs.save(context, opts)
         val label = preview?.title?.takeIf { it.isNotBlank() } ?: "Caliber Download"
         isError = false
-        statusMsg = "Starting download in background..."
+        statusMsg = if (isDownloading) "Added to queue (${serviceState.queueRemaining + 1} waiting)..." else "Starting download in background..."
         MediaDownloadService.start(
             context = context,
             url = targetUrl,
             title = label,
             audioOnly = forceAudioOnly,
-            quality = q
+            quality = q,
+            thumbnailUrl = preview?.thumbnailUrl,
+            options = opts
         )
     }
 
@@ -230,7 +273,11 @@ fun MediaLinkStudioScreen(
                     label = { Text(tab.label) },
                     leadingIcon = {
                         Icon(
-                            if (tab == MediaStudioTab.LINK) Icons.Rounded.Link else Icons.Rounded.VideoLibrary,
+                            when (tab) {
+                                MediaStudioTab.LINK -> Icons.Rounded.Link
+                                MediaStudioTab.DOWNLOADS -> Icons.Rounded.DownloadDone
+                                MediaStudioTab.ARCHIVE -> Icons.Rounded.VideoLibrary
+                            },
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -263,8 +310,14 @@ fun MediaLinkStudioScreen(
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(
+                            onClick = { MediaDownloadService.pause(context) },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.height(40.dp).testTag("media_pause_download_btn")
+                        ) { Text("Pause") }
+                        TextButton(
                             onClick = { MediaDownloadService.cancel(context) },
-                            modifier = Modifier.height(48.dp).testTag("media_cancel_download_btn")
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.height(40.dp).testTag("media_cancel_download_btn")
                         ) { Text("Cancel") }
                     }
                     LinearProgressIndicator(
@@ -276,6 +329,64 @@ fun MediaLinkStudioScreen(
         }
 
         if (activeTab == MediaStudioTab.LINK) {
+            // === SMART CLIPBOARD AUTO-DETECT ===
+            clipboardUrl?.let { clip ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.ContentPaste, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Link detected in clipboard", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Text(clip, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(
+                                onClick = {
+                                    MediaDownloadPrefs.setLastDismissedClip(context, clip)
+                                    clipboardUrl = null
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = {
+                                    urlInput = clip
+                                    clipboardUrl = null
+                                    triggerPreview(clip)
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.height(38.dp)
+                            ) { Text("Preview", maxLines = 1) }
+                            Button(
+                                onClick = {
+                                    urlInput = clip
+                                    clipboardUrl = null
+                                    startEngineDownload(clip, forceAudioOnly = false, q = quality.value)
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.height(38.dp)
+                            ) { Text("MP4", maxLines = 1) }
+                            FilledTonalButton(
+                                onClick = {
+                                    urlInput = clip
+                                    clipboardUrl = null
+                                    startEngineDownload(clip, forceAudioOnly = true, q = "best")
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.height(38.dp)
+                            ) { Text("MP3", maxLines = 1) }
+                        }
+                    }
+                }
+            }
+
             // === TAB 1: MEDIAENGINE DIRECT LINK & SHARE-TO-CALIBER ===
             Surface(
                 shape = MaterialTheme.shapes.medium,
@@ -537,6 +648,75 @@ fun MediaLinkStudioScreen(
                             modifier = Modifier.height(48.dp)
                         )
                     }
+                    FilterChip(
+                        selected = h264Compatible,
+                        onClick = { h264Compatible = !h264Compatible },
+                        label = { Text("WhatsApp H.264", maxLines = 1, softWrap = false) },
+                        leadingIcon = if (h264Compatible) {
+                            { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        modifier = Modifier.height(48.dp)
+                    )
+                }
+            }
+
+            // Advanced Pro Options Row: Playlist, Subtitles, SponsorBlock, Clip/Trim
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val urlHasPlaylist = isLikelyPlaylistUrl(urlInput)
+                FilterChip(
+                    selected = isPlaylist,
+                    onClick = { isPlaylist = !isPlaylist },
+                    label = { Text(if (urlHasPlaylist) "Playlist Detected" else "Full Playlist", maxLines = 1, softWrap = false) },
+                    leadingIcon = { Icon(Icons.Rounded.PlaylistPlay, null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.height(44.dp)
+                )
+                if (!audioOnly) {
+                    FilterChip(
+                        selected = embedSubs,
+                        onClick = { embedSubs = !embedSubs },
+                        label = { Text("Embed Subs (EN)", maxLines = 1, softWrap = false) },
+                        leadingIcon = { Icon(Icons.Rounded.Subtitles, null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.height(44.dp)
+                    )
+                }
+                FilterChip(
+                    selected = skipSponsors,
+                    onClick = { skipSponsors = !skipSponsors },
+                    label = { Text("Skip Sponsors", maxLines = 1, softWrap = false) },
+                    leadingIcon = { Icon(Icons.Rounded.FastForward, null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.height(44.dp)
+                )
+                FilterChip(
+                    selected = showClipSection || clipStart.isNotBlank() || clipEnd.isNotBlank(),
+                    onClick = { showClipSection = !showClipSection },
+                    label = { Text("Clip / Trim", maxLines = 1, softWrap = false) },
+                    leadingIcon = { Icon(Icons.Rounded.ContentCut, null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.height(44.dp)
+                )
+            }
+
+            if (showClipSection) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = clipStart,
+                        onValueChange = { clipStart = it },
+                        label = { Text("Start (e.g. 0:30)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = clipEnd,
+                        onValueChange = { clipEnd = it },
+                        label = { Text("End (e.g. 1:00)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
@@ -545,13 +725,18 @@ fun MediaLinkStudioScreen(
                     val target = preview?.url ?: urlInput.trim()
                     if (target.isNotBlank()) startEngineDownload(target)
                 },
-                enabled = urlInput.isNotBlank() && !isDownloading,
+                enabled = urlInput.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("media_direct_download_btn")
             ) {
-                Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
+                Icon(if (isDownloading) Icons.Rounded.Queue else Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    if (audioOnly) "Download Audio (MP3)" else "Download Video (${quality.label})"
+                    when {
+                        isDownloading && audioOnly -> "Queue Audio (MP3)"
+                        isDownloading -> "Queue Video (${quality.label})"
+                        audioOnly -> "Download Audio (MP3)"
+                        else -> "Download Video (${quality.label})"
+                    }
                 )
             }
 
@@ -628,8 +813,10 @@ fun MediaLinkStudioScreen(
                     }
                 }
             }
+        } else if (activeTab == MediaStudioTab.DOWNLOADS) {
+            DownloadsHistorySection()
         } else {
-            // === TAB 2: FREE PUBLIC-DOMAIN VIDEO & AUDIO ARCHIVE (INTERNET ARCHIVE) ===
+            // === TAB 3: FREE PUBLIC-DOMAIN VIDEO & AUDIO ARCHIVE (INTERNET ARCHIVE) ===
             if (statusMsg != null && !isDownloading) {
                 Text(
                     statusMsg!!,

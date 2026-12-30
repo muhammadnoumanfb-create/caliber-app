@@ -16,6 +16,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -40,6 +42,65 @@ data class SavedSnippetEntity(
     val content: String,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "download_records")
+data class DownloadRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val url: String,
+    val title: String,
+    val thumbnailUrl: String? = null,
+    val fileName: String? = null,
+    val mediaStoreUri: String? = null,
+    val sizeBytes: Long = 0L,
+    val audioOnly: Boolean = false,
+    val quality: String = "best",
+    val h264Compatible: Boolean = false,
+    val isPlaylist: Boolean = false,
+    val clipStart: String = "",
+    val clipEnd: String = "",
+    val embedSubs: Boolean = false,
+    val skipSponsors: Boolean = false,
+    val status: String = "QUEUED",
+    val progress: Float = 0f,
+    val errorMessage: String? = null,
+    val jobKey: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val completedAt: Long? = null
+)
+
+@Dao
+interface DownloadDao {
+    @Query("SELECT * FROM download_records ORDER BY createdAt DESC LIMIT 100")
+    fun observeAll(): Flow<List<DownloadRecordEntity>>
+
+    @Query("SELECT * FROM download_records WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): DownloadRecordEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: DownloadRecordEntity): Long
+
+    @Query("UPDATE download_records SET status = :status, progress = :progress, errorMessage = :errorMessage WHERE id = :id")
+    suspend fun updateProgress(id: Long, status: String, progress: Float, errorMessage: String? = null)
+
+    @Query("UPDATE download_records SET title = :title, fileName = :fileName, mediaStoreUri = :uri, sizeBytes = :sizeBytes, status = :status, progress = :progress, errorMessage = :errorMessage, completedAt = :completedAt WHERE id = :id")
+    suspend fun markFinished(
+        id: Long,
+        title: String,
+        fileName: String?,
+        uri: String?,
+        sizeBytes: Long,
+        status: String,
+        progress: Float,
+        errorMessage: String?,
+        completedAt: Long?
+    )
+
+    @Query("DELETE FROM download_records WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM download_records WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED')")
+    suspend fun clearFinished()
+}
 
 @Dao
 interface ToolDao {
@@ -78,16 +139,54 @@ interface ToolDao {
 }
 
 @Database(
-    entities = [FavoriteToolEntity::class, RecentToolEntity::class, SavedSnippetEntity::class],
-    version = 1,
+    entities = [
+        FavoriteToolEntity::class,
+        RecentToolEntity::class,
+        SavedSnippetEntity::class,
+        DownloadRecordEntity::class
+    ],
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun toolDao(): ToolDao
+    abstract fun downloadDao(): DownloadDao
 
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS download_records (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        url TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        thumbnailUrl TEXT,
+                        fileName TEXT,
+                        mediaStoreUri TEXT,
+                        sizeBytes INTEGER NOT NULL DEFAULT 0,
+                        audioOnly INTEGER NOT NULL DEFAULT 0,
+                        quality TEXT NOT NULL DEFAULT 'best',
+                        h264Compatible INTEGER NOT NULL DEFAULT 0,
+                        isPlaylist INTEGER NOT NULL DEFAULT 0,
+                        clipStart TEXT NOT NULL DEFAULT '',
+                        clipEnd TEXT NOT NULL DEFAULT '',
+                        embedSubs INTEGER NOT NULL DEFAULT 0,
+                        skipSponsors INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'QUEUED',
+                        progress REAL NOT NULL DEFAULT 0,
+                        errorMessage TEXT,
+                        jobKey TEXT NOT NULL DEFAULT '',
+                        createdAt INTEGER NOT NULL DEFAULT 0,
+                        completedAt INTEGER
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -95,7 +194,8 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "it_tools_offline.db"
-                ).fallbackToDestructiveMigration(true)
+                ).addMigrations(MIGRATION_1_2)
+                    .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
             }
