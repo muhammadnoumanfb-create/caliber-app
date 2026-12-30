@@ -113,15 +113,10 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                     }
 
                     val attemptResult = try {
-                        YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
+                        YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
                             if (progress >= 0f) {
                                 val frac = (progress / 100f).coerceIn(0f, 1f)
-                                val status = when {
-                                    line.contains("[ExtractAudio]", true) -> "Converting to MP3..."
-                                    line.contains("[Merger]", true) -> "Merging video & audio..."
-                                    line.contains("[EmbedThumbnail]", true) -> "Embedding cover art..."
-                                    else -> "Downloading · ${(frac * 100f).toInt()}%"
-                                }
+                                val status = formatProgressStatus(frac, etaInSeconds, line)
                                 onProgress(frac, status)
                             }
                         }
@@ -218,6 +213,13 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         addOption("-o", File(outputDir, "%(title).80s.%(ext)s").absolutePath)
         addOption("--no-mtime")
         addOption("--no-playlist")
+        // Max-speed tuning: parallel fragments + chunked HTTP to saturate full bandwidth
+        addOption("--concurrent-fragments", "8")
+        addOption("--http-chunk-size", "10M")
+        addOption("--buffer-size", "16K")
+        addOption("--retries", "10")
+        addOption("--fragment-retries", "10")
+        addOption("--socket-timeout", "15")
         if (extractorArgs != null) {
             addOption("--extractor-args", extractorArgs)
         }
@@ -389,11 +391,35 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                 )
             }
             return listOf(
+                "youtube:player_client=mweb,web_safari",
                 "youtube:player_client=tv,mweb",
                 "youtube:player_client=android_vr,web_safari",
-                "youtube:player_client=mweb,web_safari",
                 null
             )
+        }
+
+        private val speedRegex = Regex("""\bat\s+([0-9.]+\s*[KMGTP]?i?B/s)""", RegexOption.IGNORE_CASE)
+
+        private fun formatProgressStatus(frac: Float, etaSec: Long, line: String): String {
+            return when {
+                line.contains("[ExtractAudio]", true) -> "Converting to MP3..."
+                line.contains("[Merger]", true) -> "Merging video & audio..."
+                line.contains("[EmbedThumbnail]", true) -> "Embedding cover art..."
+                else -> {
+                    val pct = (frac * 100f).toInt().coerceIn(0, 100)
+                    val speed = speedRegex.find(line)?.groupValues?.getOrNull(1)?.replace(" ", "")
+                    val etaText = if (etaSec in 1..86399) {
+                        val m = etaSec / 60
+                        val s = etaSec % 60
+                        if (m > 0) "${m}m${s}s" else "${s}s"
+                    } else null
+                    buildString {
+                        append("$pct%")
+                        if (!speed.isNullOrBlank()) append(" · $speed")
+                        if (!etaText.isNullOrBlank()) append(" · ETA $etaText")
+                    }
+                }
+            }
         }
 
         private fun shouldRetryWithNextClient(url: String, message: String): Boolean {

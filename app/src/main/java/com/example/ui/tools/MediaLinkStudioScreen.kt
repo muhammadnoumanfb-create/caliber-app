@@ -460,11 +460,12 @@ fun MediaLinkStudioScreen(
                                     statusMsg = "Link copied."
                                     isError = false
                                 },
+                                contentPadding = PaddingValues(horizontal = 6.dp),
                                 modifier = Modifier.weight(1f).height(48.dp).testTag("media_copy_link_btn")
                             ) {
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy link", modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Copy")
+                                Text("Copy", maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -476,11 +477,12 @@ fun MediaLinkStudioScreen(
                                         isError = true
                                     }
                                 },
+                                contentPadding = PaddingValues(horizontal = 6.dp),
                                 modifier = Modifier.weight(1f).height(48.dp).testTag("media_open_link_btn")
                             ) {
                                 Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open link", modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Open")
+                                Text("Open", maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -488,11 +490,12 @@ fun MediaLinkStudioScreen(
                                     statusMsg = "Saved link to Vault."
                                     isError = false
                                 },
+                                contentPadding = PaddingValues(horizontal = 6.dp),
                                 modifier = Modifier.weight(1f).height(48.dp).testTag("media_save_link_btn")
                             ) {
                                 Icon(Icons.Rounded.BookmarkAdd, contentDescription = "Save link", modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Save")
+                                Text("Save", maxLines = 1, softWrap = false)
                             }
                         }
                     }

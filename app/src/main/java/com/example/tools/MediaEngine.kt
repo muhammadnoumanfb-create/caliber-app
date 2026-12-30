@@ -149,7 +149,7 @@ class DirectUrlMediaEngine(private val context: Context) : MediaEngine {
                 val destFile = File(outDir, fileName)
 
                 var written = 0L
-                val buf = ByteArray(16 * 1024)
+                val buf = ByteArray(64 * 1024)
                 try {
                     FileOutputStream(destFile).use { out ->
                         conn.inputStream.use { input ->
