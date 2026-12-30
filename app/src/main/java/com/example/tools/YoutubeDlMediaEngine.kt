@@ -119,6 +119,17 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         }
     }
 
+    suspend fun updateEngine(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureInitialized(appContext)
+            when (YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.NIGHTLY)) {
+                YoutubeDL.UpdateStatus.DONE -> "Updated to latest version"
+                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Already up to date"
+                null -> "Update check finished"
+            }
+        }
+    }
+
     private fun findDownloadedFile(
         outputDir: File,
         beforeSnapshot: Map<String, Long>,

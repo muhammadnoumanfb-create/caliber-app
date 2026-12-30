@@ -2,6 +2,7 @@ package com.example.ui.tools
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,6 +61,7 @@ fun MediaLinkStudioScreen(
     // Download state wired to MediaEngine.download progress (0f..1f)
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     var isDownloading by remember { mutableStateOf(false) }
+    var isUpdatingEngine by remember { mutableStateOf(false) }
     var progressFraction by remember { mutableFloatStateOf(0f) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
@@ -494,6 +496,47 @@ fun MediaLinkStudioScreen(
                 Text(
                     if (audioOnly) "Download Audio (MP3)" else "Download Video (${quality.label})"
                 )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    if (isUpdatingEngine) return@OutlinedButton
+                    isUpdatingEngine = true
+                    statusMsg = "Checking for download engine updates..."
+                    isError = false
+                    scope.launch {
+                        val updater = (engine as? YoutubeDlMediaEngine) ?: YoutubeDlMediaEngine(context)
+                        val res = updater.updateEngine()
+                        isUpdatingEngine = false
+                        val msg = res.fold(
+                            onSuccess = { status ->
+                                isError = false
+                                status
+                            },
+                            onFailure = { err ->
+                                isError = true
+                                err.localizedMessage ?: "Engine update failed."
+                            }
+                        )
+                        statusMsg = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                },
+                enabled = !isUpdatingEngine && !isDownloading,
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("media_update_engine_btn")
+            ) {
+                if (isUpdatingEngine) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Updating Engine...")
+                } else {
+                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Update Engine")
+                }
             }
         } else {
             // === TAB 2: FREE PUBLIC-DOMAIN VIDEO & AUDIO ARCHIVE (INTERNET ARCHIVE) ===

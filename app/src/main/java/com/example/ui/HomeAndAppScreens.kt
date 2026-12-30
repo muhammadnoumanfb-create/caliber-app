@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -44,9 +45,11 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.SavedSnippetEntity
 import com.example.data.ThemeMode
+import com.example.tools.MediaEngineProvider
 import com.example.tools.ToolCatalog
 import com.example.tools.ToolCategory
 import com.example.tools.ToolDefinition
+import com.example.tools.YoutubeDlMediaEngine
 import com.example.ui.components.*
 import com.example.ui.theme.ITToolsTheme
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -1021,6 +1024,11 @@ private fun SettingsTabContent(
     onClearRecents: () -> Unit,
     onClearSnippets: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isUpdatingEngine by remember { mutableStateOf(false) }
+    var engineUpdateStatus by remember { mutableStateOf<String?>(null) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -1082,6 +1090,64 @@ private fun SettingsTabContent(
                     }
                     OutlinedButton(onClick = onClearSnippets, modifier = Modifier.fillMaxWidth()) {
                         Text("Clear Saved Vault Snippets")
+                    }
+                }
+            }
+        }
+        item {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Download Engine", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Update yt-dlp (Nightly) for the latest YouTube and site compatibility fixes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (isUpdatingEngine) return@OutlinedButton
+                            isUpdatingEngine = true
+                            engineUpdateStatus = "Checking for updates..."
+                            scope.launch {
+                                val engine = MediaEngineProvider.get(context)
+                                val updater = (engine as? YoutubeDlMediaEngine) ?: YoutubeDlMediaEngine(context)
+                                val res = updater.updateEngine()
+                                isUpdatingEngine = false
+                                val msg = res.fold(
+                                    onSuccess = { it },
+                                    onFailure = { it.localizedMessage ?: "Engine update failed." }
+                                )
+                                engineUpdateStatus = msg
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        enabled = !isUpdatingEngine,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_update_engine_btn")
+                    ) {
+                        if (isUpdatingEngine) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Updating Engine...")
+                        } else {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Update Engine")
+                        }
+                    }
+                    engineUpdateStatus?.let { status ->
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
