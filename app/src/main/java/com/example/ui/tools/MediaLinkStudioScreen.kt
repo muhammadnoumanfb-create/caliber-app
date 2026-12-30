@@ -1,0 +1,751 @@
+package com.example.ui.tools
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.tools.*
+import com.example.ui.components.*
+import com.example.ui.theme.SuccessDark
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+private enum class MediaStudioTab(val label: String) {
+    LINK("Paste / Share Link"),
+    ARCHIVE("Free Video & Audio")
+}
+
+private enum class VideoQualityOption(val label: String, val value: String) {
+    Q1080("1080p", "1080"),
+    Q720("720p", "720"),
+    BEST("Best", "best")
+}
+
+@Composable
+fun MediaLinkStudioScreen(
+    sharedUrl: String?,
+    onConsumeSharedUrl: () -> Unit,
+    onSave: (String, String) -> Unit,
+    mediaEngine: MediaEngine? = null
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val engine = remember(context, mediaEngine) { mediaEngine ?: MediaEngineProvider.get(context) }
+
+    var activeTab by remember { mutableStateOf(MediaStudioTab.LINK) }
+
+    // Download state wired to MediaEngine.download progress (0f..1f)
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var isDownloading by remember { mutableStateOf(false) }
+    var progressFraction by remember { mutableFloatStateOf(0f) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+
+    // Link tab state
+    var urlInput by remember { mutableStateOf("") }
+    var preview by remember { mutableStateOf<MediaPreview?>(null) }
+    var loadingPreview by remember { mutableStateOf(false) }
+    var audioOnly by remember { mutableStateOf(false) }
+    var quality by remember { mutableStateOf(VideoQualityOption.Q1080) }
+
+    // Free Archive tab state (Internet Archive, zero API key)
+    var archiveType by remember { mutableStateOf(ArchiveMediaType.VIDEO) }
+    var archiveTopic by remember { mutableStateOf("") }
+    var archiveQuery by remember { mutableStateOf("") }
+    var archiveItems by remember { mutableStateOf<List<ArchiveItem>>(emptyList()) }
+    var loadingArchive by remember { mutableStateOf(false) }
+    var archiveError by remember { mutableStateOf<String?>(null) }
+    var selectedArchiveItem by remember { mutableStateOf<ArchiveItem?>(null) }
+    var archiveFiles by remember { mutableStateOf<List<ArchiveDownloadFile>>(emptyList()) }
+    var loadingFiles by remember { mutableStateOf(false) }
+
+    fun triggerPreview(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) {
+            preview = null
+            return
+        }
+        loadingPreview = true
+        isError = false
+        scope.launch {
+            val res = runCatching { engine.fetchPreview(trimmed) }
+            loadingPreview = false
+            res.fold(
+                onSuccess = { preview = it },
+                onFailure = {
+                    preview = null
+                    isError = true
+                    statusMsg = it.localizedMessage ?: "Invalid link."
+                }
+            )
+        }
+    }
+
+    fun startEngineDownload(targetUrl: String, forceAudioOnly: Boolean = audioOnly, q: String = quality.value) {
+        if (isDownloading) return
+        isDownloading = true
+        isError = false
+        progressFraction = 0f
+        statusMsg = "Starting download..."
+        downloadJob = scope.launch {
+            val res = engine.download(
+                url = targetUrl,
+                audioOnly = forceAudioOnly,
+                quality = q,
+                onProgress = { pct -> progressFraction = pct.coerceIn(0f, 1f) }
+            )
+            isDownloading = false
+            isError = res.isFailure
+            statusMsg = res.fold(
+                onSuccess = { file ->
+                    progressFraction = 1f
+                    "Saved ${file.name} (${MediaLinkEngine.formatBytes(file.length())}) to CaliberStudio!"
+                },
+                onFailure = {
+                    if (it is kotlinx.coroutines.CancellationException) "Download cancelled."
+                    else it.localizedMessage ?: "Download failed."
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(sharedUrl) {
+        if (!sharedUrl.isNullOrBlank()) {
+            activeTab = MediaStudioTab.LINK
+            val extracted = MediaLinkEngine.extractFirstUrl(sharedUrl)
+            urlInput = extracted
+            statusMsg = "Received link from Share menu!"
+            isError = false
+            onConsumeSharedUrl()
+            triggerPreview(extracted)
+        }
+    }
+
+    fun loadArchive() {
+        loadingArchive = true
+        archiveError = null
+        scope.launch {
+            val q = archiveQuery.trim().ifBlank { archiveTopic }
+            val res = withContext(Dispatchers.IO) {
+                OpenMediaArchiveClient.search(q, archiveType, rows = 16)
+            }
+            loadingArchive = false
+            res.fold(
+                onSuccess = { archiveItems = it },
+                onFailure = {
+                    archiveItems = emptyList()
+                    archiveError = it.localizedMessage ?: "Could not load free media archive."
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(activeTab, archiveType, archiveTopic) {
+        if (activeTab == MediaStudioTab.ARCHIVE) {
+            selectedArchiveItem = null
+            archiveFiles = emptyList()
+            loadArchive()
+        }
+    }
+
+    LaunchedEffect(selectedArchiveItem) {
+        val target = selectedArchiveItem ?: return@LaunchedEffect
+        loadingFiles = true
+        archiveFiles = emptyList()
+        val res = withContext(Dispatchers.IO) { OpenMediaArchiveClient.fetchDownloadFiles(target) }
+        loadingFiles = false
+        res.fold(
+            onSuccess = { archiveFiles = it },
+            onFailure = {
+                isError = true
+                statusMsg = it.localizedMessage ?: "Could not read files for this item."
+            }
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Tab Switcher
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            MediaStudioTab.entries.forEach { tab ->
+                FilterChip(
+                    selected = activeTab == tab,
+                    onClick = { activeTab = tab; statusMsg = null },
+                    label = { Text(tab.label) },
+                    leadingIcon = {
+                        Icon(
+                            if (tab == MediaStudioTab.LINK) Icons.Rounded.Link else Icons.Rounded.VideoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    modifier = Modifier.height(48.dp)
+                )
+            }
+        }
+
+        // Live Percentage LinearProgressIndicator (shared across both tabs)
+        if (isDownloading) {
+            val pctInt = (progressFraction * 100f).roundToInt().coerceIn(0, 100)
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Downloading · $pctInt%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(
+                            onClick = { downloadJob?.cancel() },
+                            modifier = Modifier.height(48.dp).testTag("media_cancel_download_btn")
+                        ) { Text("Cancel") }
+                    }
+                    LinearProgressIndicator(
+                        progress = { progressFraction.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().testTag("media_download_progress")
+                    )
+                }
+            }
+        }
+
+        if (statusMsg != null) {
+            Text(
+                statusMsg!!,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isError) MaterialTheme.colorScheme.error else SuccessDark
+            )
+        }
+
+        if (activeTab == MediaStudioTab.LINK) {
+            // === TAB 1: MEDIAENGINE DIRECT LINK & SHARE-TO-CALIBER ===
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(Icons.Rounded.Share, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                    Text(
+                        "Paste or share a direct .mp4/.mp3/.wav/.webm URL or an Internet Archive link to preview and download directly into CaliberStudio.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("Paste or share media URL") },
+                    placeholder = { Text("https://example.com/video.mp4 or archive.org link") },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (urlInput.isNotEmpty()) {
+                            IconButton(
+                                onClick = { urlInput = ""; preview = null; statusMsg = null },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Rounded.Clear, contentDescription = "Clear URL")
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f).testTag("media_link_input")
+                )
+                FilledTonalIconButton(
+                    onClick = { triggerPreview(urlInput) },
+                    enabled = urlInput.isNotBlank() && !loadingPreview,
+                    modifier = Modifier.size(48.dp).testTag("media_fetch_preview_btn")
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = "Fetch preview")
+                }
+            }
+
+            if (loadingPreview) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            // Video Thumbnail & Title Preview Card
+            val currentPreview = preview
+            if (currentPreview != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth().testTag("media_preview_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (!currentPreview.thumbnailUrl.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF1A1816))
+                            ) {
+                                AsyncImage(
+                                    model = currentPreview.thumbnailUrl,
+                                    contentDescription = currentPreview.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                val dur = DirectUrlMediaEngine.formatDuration(currentPreview.durationSec)
+                                if (dur.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color.Black.copy(alpha = 0.7f),
+                                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                                    ) {
+                                        Text(
+                                            dur,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    currentPreview.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    currentPreview.sourceLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = (if (currentPreview.isDirectDownloadable) SuccessDark else MaterialTheme.colorScheme.primary).copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = if (currentPreview.isDirectDownloadable) "READY" else "PREVIEW",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (currentPreview.isDirectDownloadable) SuccessDark else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        // Save Cover Thumbnail shortcut if available
+                        if (!currentPreview.thumbnailUrl.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = { startEngineDownload(currentPreview.thumbnailUrl, forceAudioOnly = false, q = "best") },
+                                enabled = !isDownloading,
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Icon(Icons.Rounded.Image, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save Cover Thumbnail")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    copyToClipboard(context, currentPreview.title, currentPreview.url)
+                                    statusMsg = "Link copied."
+                                    isError = false
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("media_copy_link_btn")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy link", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Copy")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val opened = runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentPreview.url)))
+                                    }.isSuccess
+                                    if (!opened) {
+                                        statusMsg = "Could not open link."
+                                        isError = true
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("media_open_link_btn")
+                            ) {
+                                Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open link", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Open")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onSave(currentPreview.title, currentPreview.url)
+                                    statusMsg = "Saved link to Vault."
+                                    isError = false
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("media_save_link_btn")
+                            ) {
+                                Icon(Icons.Rounded.BookmarkAdd, contentDescription = "Save link", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Save")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Format Toggle: Video (1080p / 720p / Best) vs. Audio Only (MP3)
+            SectionTitle("Format & Quality")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !audioOnly,
+                    onClick = { audioOnly = false },
+                    label = { Text("Video") },
+                    leadingIcon = { Icon(Icons.Rounded.Movie, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("media_mode_video_chip")
+                )
+                FilterChip(
+                    selected = audioOnly,
+                    onClick = { audioOnly = true },
+                    label = { Text("Audio Only (MP3)") },
+                    leadingIcon = { Icon(Icons.Rounded.Audiotrack, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.weight(1.25f).height(48.dp).testTag("media_mode_audio_chip")
+                )
+            }
+
+            if (!audioOnly) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    VideoQualityOption.entries.forEach { opt ->
+                        FilterChip(
+                            selected = quality == opt,
+                            onClick = { quality = opt },
+                            label = { Text(opt.label) },
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    val target = preview?.url ?: urlInput.trim()
+                    if (target.isNotBlank()) startEngineDownload(target)
+                },
+                enabled = urlInput.isNotBlank() && !isDownloading,
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("media_direct_download_btn")
+            ) {
+                Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (audioOnly) "Download Audio (MP3)" else "Download Video (${quality.label})"
+                )
+            }
+        } else {
+            // === TAB 2: FREE PUBLIC-DOMAIN VIDEO & AUDIO ARCHIVE (INTERNET ARCHIVE) ===
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Public, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                    Text(
+                        "Search & download free open-license videos and audio from Internet Archive — no API key, no server, no login.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ArchiveMediaType.entries.forEach { t ->
+                    FilterChip(
+                        selected = archiveType == t,
+                        onClick = { archiveType = t },
+                        label = { Text(t.label) },
+                        leadingIcon = {
+                            Icon(
+                                if (t == ArchiveMediaType.VIDEO) Icons.Rounded.Movie else Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier.height(48.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = archiveQuery,
+                    onValueChange = { archiveQuery = it },
+                    label = { Text("Search free ${archiveType.label.lowercase()}") },
+                    placeholder = { Text("e.g. ocean waves, lofi, space") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("archive_search_input")
+                )
+                FilledTonalIconButton(
+                    onClick = { loadArchive() },
+                    modifier = Modifier.size(48.dp).testTag("archive_search_btn")
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = "Search free archive")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OpenMediaArchiveClient.quickTopics.forEach { (label, query) ->
+                    FilterChip(
+                        selected = archiveTopic == query && archiveQuery.isBlank(),
+                        onClick = {
+                            archiveQuery = ""
+                            archiveTopic = query
+                        },
+                        label = { Text(label) },
+                        modifier = Modifier.height(48.dp)
+                    )
+                }
+            }
+
+            val sel = selectedArchiveItem
+            if (sel != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(sel.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(sel.creator, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                            IconButton(onClick = { selectedArchiveItem = null }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Close item")
+                            }
+                        }
+                        if (loadingFiles) {
+                            Box(modifier = Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            }
+                        } else if (archiveFiles.isEmpty()) {
+                            Text("No direct MP4/MP3 files available for this entry.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            archiveFiles.forEach { file ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(file.fileName, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                "${file.format}${if (file.sizeBytes > 0) " · ${MediaLinkEngine.formatBytes(file.sizeBytes)}" else ""}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                copyToClipboard(context, file.fileName, file.downloadUrl)
+                                                statusMsg = "Copied direct file link!"
+                                                isError = false
+                                            }
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy file URL", modifier = Modifier.size(18.dp))
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { startEngineDownload(file.downloadUrl, forceAudioOnly = archiveType == ArchiveMediaType.AUDIO, q = quality.value) },
+                                            enabled = !isDownloading,
+                                            modifier = Modifier.height(48.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Save")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            when {
+                loadingArchive -> {
+                    Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+                archiveError != null -> {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(archiveError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            OutlinedButton(onClick = { loadArchive() }, modifier = Modifier.height(48.dp)) {
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
+                archiveItems.isEmpty() -> {
+                    Text(
+                        "No free media found for that search. Try \"nature\" or \"music\".",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                else -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        archiveItems.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                pair.forEach { item ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(
+                                            if (selectedArchiveItem?.identifier == item.identifier) 2.dp else 1.dp,
+                                            if (selectedArchiveItem?.identifier == item.identifier) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { selectedArchiveItem = item }
+                                    ) {
+                                        Column {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(16f / 10f)
+                                                    .background(Color(0xFF1A1816)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                AsyncImage(
+                                                    model = item.thumbUrl,
+                                                    contentDescription = item.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = Color.Black.copy(alpha = 0.62f),
+                                                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                                                ) {
+                                                    Text(
+                                                        if (item.mediaType == ArchiveMediaType.VIDEO) "VIDEO" else "AUDIO",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color.White,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    item.title,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    item.creator,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
