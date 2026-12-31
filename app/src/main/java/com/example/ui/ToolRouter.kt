@@ -166,6 +166,7 @@ private fun RenderToolById(
         "waveform_audio_lab" -> WaveformAudioLabScreen()
         "media_link_studio" -> MediaLinkStudioScreen(sharedMediaUrl, onConsumeSharedUrl, onSave)
         "video_audio_extractor" -> VideoAudioExtractorScreen()
+        "video_frame_grabber" -> VideoFrameGrabberScreen()
         "looper_beat_pad" -> BeatMakerScreen()
         "voice_memo_studio" -> VoiceMemoStudioScreen()
         "pdf_card_maker" -> PdfStudioScreen()

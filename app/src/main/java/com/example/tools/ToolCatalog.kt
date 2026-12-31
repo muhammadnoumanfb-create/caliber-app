@@ -99,6 +99,15 @@ object ToolCatalog {
             isFeatured = true
         ),
         ToolDefinition(
+            id = "video_frame_grabber",
+            name = "4K Video Frame Grabber",
+            description = "Extract exact full-res PNG/JPG frames from any video, step frame-by-frame & set wallpaper.",
+            category = ToolCategory.CREATOR,
+            icon = Icons.Rounded.BurstMode,
+            keywords = listOf("frame", "screenshot", "4k", "video", "grabber", "capture", "png", "jpg", "wallpaper", "scrubber", "still"),
+            isFeatured = true
+        ),
+        ToolDefinition(
             id = "looper_beat_pad",
             name = "Beat & Lo-Fi Maker",
             description = "Generate Lo-Fi, Trap 808, Synthwave, Phonk, Afrobeat & Ambient loops with WAV download.",
