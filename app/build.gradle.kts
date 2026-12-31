@@ -22,7 +22,11 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     ndk {
-      abiFilters += listOf("arm64-v8a", "x86_64")
+      if (project.hasProperty("onlyArm64")) {
+        abiFilters += listOf("arm64-v8a")
+      } else {
+        abiFilters += listOf("arm64-v8a", "x86_64")
+      }
     }
   }
 
@@ -116,6 +120,7 @@ dependencies {
   implementation("com.google.mlkit:text-recognition:16.0.1")
   implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
   implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+  implementation("io.github.junkfood02.youtubedl-android:aria2c:0.18.1")
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // implementation(libs.firebase.appcheck.recaptcha)

@@ -11,11 +11,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.example.notifications.CaliberNotificationHelper
 import com.example.tools.MediaEngineProvider
 import com.example.tools.YoutubeDlMediaEngine
 import com.example.ui.ITToolsApp
 import com.example.ui.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
@@ -36,6 +39,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             ITToolsApp(viewModel = vm)
+        }
+        // Pre-warm yt-dlp/FFmpeg/aria2c & check silent 7-day auto-update off the UI thread
+        lifecycleScope.launch(Dispatchers.IO) {
+            YoutubeDlMediaEngine.preWarm(applicationContext)
+            YoutubeDlMediaEngine.maybeAutoUpdateEngine(applicationContext)
         }
     }
 

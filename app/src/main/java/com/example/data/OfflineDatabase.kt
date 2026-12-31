@@ -76,6 +76,9 @@ interface DownloadDao {
     @Query("SELECT * FROM download_records WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): DownloadRecordEntity?
 
+    @Query("SELECT * FROM download_records WHERE url = :url AND status = 'COMPLETED' ORDER BY completedAt DESC LIMIT 1")
+    suspend fun findCompletedByUrl(url: String): DownloadRecordEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: DownloadRecordEntity): Long
 
@@ -203,7 +206,7 @@ abstract class AppDatabase : RoomDatabase() {
     }
 }
 
-enum class ThemeMode { SYSTEM, DARK, LIGHT }
+enum class ThemeMode { SYSTEM, DARK, OLED, LIGHT }
 
 private val Context.userPrefsDataStore: DataStore<Preferences> by preferencesDataStore(name = "it_tools_prefs")
 

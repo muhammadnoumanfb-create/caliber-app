@@ -2,7 +2,9 @@ package com.example.ui.tools
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.MediaController
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -20,6 +22,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.data.AppDatabase
 import com.example.data.DownloadRecordEntity
@@ -37,6 +41,73 @@ fun DownloadsHistorySection() {
     val dao = remember(context) { AppDatabase.getInstance(context).downloadDao() }
     val records by dao.observeAll().collectAsState(initial = emptyList())
     val serviceState by MediaDownloadService.state.collectAsState()
+    var previewRecord by remember { mutableStateOf<DownloadRecordEntity?>(null) }
+
+    // Built-in Mini Video & Audio Player Dialog
+    previewRecord?.let { rec ->
+        val uriString = rec.mediaStoreUri
+        if (!uriString.isNullOrBlank()) {
+            Dialog(onDismissRequest = { previewRecord = null }) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Black,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                rec.title,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { previewRecord = null }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Close player", tint = Color.White)
+                            }
+                        }
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    val mc = MediaController(ctx)
+                                    mc.setAnchorView(this)
+                                    setMediaController(mc)
+                                    setVideoURI(Uri.parse(uriString))
+                                    setOnPreparedListener { start() }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (rec.audioOnly) 120.dp else 240.dp)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(8.dp),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    val mime = if (rec.audioOnly) "audio/*" else "video/*"
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(Uri.parse(uriString), mime)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                        )
+                                    }
+                                }
+                            ) { Text("External Player", color = Color.White) }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -44,11 +115,20 @@ fun DownloadsHistorySection() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "Queue & History (${records.size})",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
+            Column {
+                Text(
+                    "Queue & History (${records.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                if (serviceState.activeCount > 0 || serviceState.queueRemaining > 0) {
+                    Text(
+                        "${serviceState.activeCount} active · ${serviceState.queueRemaining} waiting",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
             if (records.any { it.status in setOf("COMPLETED", "FAILED", "CANCELLED") }) {
                 TextButton(
                     onClick = { scope.launch { dao.clearFinished() } },
@@ -73,7 +153,7 @@ fun DownloadsHistorySection() {
                     Icon(Icons.Rounded.History, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
                     Text("No downloads yet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Downloads started here or from Share → Download with Caliber appear here.",
+                        "Up to 3 parallel downloads run at full speed via aria2c & yt-dlp.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -83,8 +163,9 @@ fun DownloadsHistorySection() {
         }
 
         records.forEach { rec ->
-            val isActive = rec.id == serviceState.activeRecordId && serviceState.isDownloading
-            val liveProgress = if (isActive) serviceState.progressFraction else rec.progress
+            val liveJob = serviceState.activeJobs[rec.id]
+            val isActive = liveJob != null
+            val liveProgress = liveJob?.progress ?: rec.progress
             val statusColor = when (rec.status) {
                 "COMPLETED" -> SuccessDark
                 "FAILED" -> MaterialTheme.colorScheme.error
@@ -141,15 +222,22 @@ fun DownloadsHistorySection() {
                                 overflow = TextOverflow.Ellipsis
                             )
                             val meta = buildString {
-                                append(if (rec.audioOnly) "MP3" else rec.quality.uppercase())
+                                append(
+                                    when {
+                                        rec.audioOnly && rec.quality.equals("m4a", true) -> "M4A"
+                                        rec.audioOnly -> "MP3"
+                                        else -> rec.quality.uppercase()
+                                    }
+                                )
                                 if (rec.h264Compatible && !rec.audioOnly) append(" H.264")
                                 if (rec.sizeBytes > 0L) append(" · ${MediaLinkEngine.formatBytes(rec.sizeBytes)}")
                             }
                             Text(
-                                meta,
+                                liveJob?.status ?: meta,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
+                                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -191,27 +279,25 @@ fun DownloadsHistorySection() {
                         when (rec.status) {
                             "DOWNLOADING" -> {
                                 OutlinedButton(
-                                    onClick = { MediaDownloadService.pause(context) },
+                                    onClick = { MediaDownloadService.pause(context, rec.id) },
                                     contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.height(40.dp)
+                                    modifier = Modifier.height(38.dp)
                                 ) {
                                     Icon(Icons.Rounded.Pause, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Pause", maxLines = 1)
                                 }
                                 OutlinedButton(
-                                    onClick = { MediaDownloadService.cancel(context) },
+                                    onClick = { MediaDownloadService.cancel(context, rec.id) },
                                     contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.height(40.dp)
-                                ) {
-                                    Text("Cancel", maxLines = 1)
-                                }
+                                    modifier = Modifier.height(38.dp)
+                                ) { Text("Cancel", maxLines = 1) }
                             }
                             "PAUSED" -> {
                                 FilledTonalButton(
                                     onClick = { MediaDownloadService.resume(context, rec.id) },
                                     contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.height(40.dp)
+                                    modifier = Modifier.height(38.dp)
                                 ) {
                                     Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -222,23 +308,13 @@ fun DownloadsHistorySection() {
                                 if (!rec.mediaStoreUri.isNullOrBlank()) {
                                     val mime = if (rec.audioOnly) "audio/*" else "video/*"
                                     FilledTonalButton(
-                                        onClick = {
-                                            val ok = runCatching {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW).apply {
-                                                        setDataAndType(Uri.parse(rec.mediaStoreUri), mime)
-                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                    }
-                                                )
-                                            }.isSuccess
-                                            if (!ok) Toast.makeText(context, "No player found for this file.", Toast.LENGTH_SHORT).show()
-                                        },
+                                        onClick = { previewRecord = rec },
                                         contentPadding = PaddingValues(horizontal = 8.dp),
-                                        modifier = Modifier.height(40.dp)
+                                        modifier = Modifier.height(38.dp)
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Open", maxLines = 1)
+                                        Text("Play", maxLines = 1)
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -256,7 +332,7 @@ fun DownloadsHistorySection() {
                                             }
                                         },
                                         contentPadding = PaddingValues(horizontal = 8.dp),
-                                        modifier = Modifier.height(40.dp)
+                                        modifier = Modifier.height(38.dp)
                                     ) {
                                         Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
@@ -289,7 +365,7 @@ fun DownloadsHistorySection() {
                                         )
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.height(40.dp)
+                                    modifier = Modifier.height(38.dp)
                                 ) {
                                     Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -308,7 +384,7 @@ fun DownloadsHistorySection() {
                                     dao.deleteById(rec.id)
                                 }
                             },
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(38.dp)
                         ) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete record", modifier = Modifier.size(18.dp))
                         }

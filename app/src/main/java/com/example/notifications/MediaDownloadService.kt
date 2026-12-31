@@ -18,8 +18,10 @@ import com.example.R
 import com.example.data.AppDatabase
 import com.example.data.DownloadRecordEntity
 import com.example.tools.MediaDownloadOptions
+import com.example.tools.MediaDownloadPrefs
 import com.example.tools.MediaEngineProvider
 import com.example.tools.MediaLinkEngine
+import com.example.tools.PublishedMedia
 import com.example.tools.YoutubeDlMediaEngine
 import com.example.tools.stableJobKey
 import kotlinx.coroutines.CancellationException
@@ -37,16 +39,25 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 
+data class ActiveJobProgress(
+    val recordId: Long,
+    val title: String,
+    val progress: Float,
+    val status: String
+)
+
 data class DownloadServiceState(
     val isDownloading: Boolean = false,
     val activeRecordId: Long = -1L,
+    val activeCount: Int = 0,
     val title: String = "",
     val url: String = "",
     val progressFraction: Float = 0f,
     val statusText: String? = null,
     val isError: Boolean = false,
     val queueRemaining: Int = 0,
-    val completedFileName: String? = null
+    val completedFileName: String? = null,
+    val activeJobs: Map<Long, ActiveJobProgress> = emptyMap()
 )
 
 private data class QueuedJob(
@@ -59,21 +70,25 @@ private data class QueuedJob(
 )
 
 /**
- * Foreground service with sequential download queue, Pause/Resume (.part preservation),
- * thumbnail large icons, live speed/ETA progress, and Open/Share completion notifications.
+ * Parallel multi-download foreground service (up to 3 simultaneous fast downloads).
+ * Supports per-job Pause/Resume (.part preservation), Cancel, thumbnail large icons,
+ * live speed/ETA progress, and Open/Share completion notifications.
  */
 class MediaDownloadService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = ConcurrentLinkedQueue<QueuedJob>()
+    private val runningJobs = ConcurrentHashMap<Long, Job>()
+    private val runningInfo = ConcurrentHashMap<Long, QueuedJob>()
+    private val runningProgress = ConcurrentHashMap<Long, ActiveJobProgress>()
+    private val pauseFlags = ConcurrentHashMap<Long, Boolean>()
+    private val cancelFlags = ConcurrentHashMap<Long, Boolean>()
+    private val notifSlots = ConcurrentHashMap<Long, Int>()
     private val thumbCache = ConcurrentHashMap<String, Bitmap>()
     private val db by lazy { AppDatabase.getInstance(applicationContext) }
     private val downloadDao by lazy { db.downloadDao() }
 
-    @Volatile private var activeJob: Job? = null
-    @Volatile private var currentJobInfo: QueuedJob? = null
-    @Volatile private var pauseRequested = false
-    @Volatile private var cancelRequested = false
+    private var foregroundStarted = false
 
     override fun onCreate() {
         super.onCreate()
@@ -86,24 +101,28 @@ class MediaDownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_PAUSE -> {
-                val cur = currentJobInfo
-                if (cur != null) {
-                    pauseRequested = true
-                    cancelRequested = false
-                    activeJob?.cancel()
+                val targetId = intent.getLongExtra(EXTRA_RECORD_ID, -1L)
+                val ids = if (targetId > 0L) listOf(targetId) else runningJobs.keys().toList()
+                ids.forEach { id ->
+                    pauseFlags[id] = true
+                    cancelFlags[id] = false
+                    runningJobs[id]?.cancel()
                 }
                 return START_NOT_STICKY
             }
 
             ACTION_CANCEL -> {
-                val cur = currentJobInfo
-                if (cur != null) {
-                    cancelRequested = true
-                    pauseRequested = false
-                    activeJob?.cancel()
+                val targetId = intent.getLongExtra(EXTRA_RECORD_ID, -1L)
+                val ids = if (targetId > 0L) listOf(targetId) else runningJobs.keys().toList()
+                if (ids.isEmpty()) {
+                    queue.clear()
+                    stopAllAndSelf()
                 } else {
-                    stopForegroundCompat()
-                    stopSelf()
+                    ids.forEach { id ->
+                        cancelFlags[id] = true
+                        pauseFlags[id] = false
+                        runningJobs[id]?.cancel()
+                    }
                 }
                 return START_NOT_STICKY
             }
@@ -111,13 +130,10 @@ class MediaDownloadService : Service() {
             ACTION_RESUME -> {
                 val recordId = intent.getLongExtra(EXTRA_RECORD_ID, -1L)
                 if (recordId <= 0L) return START_NOT_STICKY
-                startForegroundProgress("Resuming download...", "Preparing...", 0, null)
+                ensureForeground("Resuming download...", "Preparing...")
                 serviceScope.launch {
                     val rec = downloadDao.getById(recordId) ?: run {
-                        if (activeJob == null && queue.isEmpty()) {
-                            stopForegroundCompat()
-                            stopSelf()
-                        }
+                        checkIdleShutdown()
                         return@launch
                     }
                     val opts = MediaDownloadOptions(
@@ -133,18 +149,9 @@ class MediaDownloadService : Service() {
                     )
                     val jobKey = rec.jobKey.ifBlank { stableJobKey(rec.url, opts) }
                     downloadDao.updateProgress(rec.id, "QUEUED", rec.progress, null)
-                    queue.add(
-                        QueuedJob(
-                            recordId = rec.id,
-                            url = rec.url,
-                            title = rec.title,
-                            thumbnailUrl = rec.thumbnailUrl,
-                            options = opts,
-                            jobKey = jobKey
-                        )
-                    )
-                    updateQueueCountState()
-                    processNextIfIdle()
+                    queue.add(QueuedJob(rec.id, rec.url, rec.title, rec.thumbnailUrl, opts, jobKey))
+                    publishAggregateState()
+                    dispatchAvailableSlots()
                 }
                 return START_NOT_STICKY
             }
@@ -152,7 +159,7 @@ class MediaDownloadService : Service() {
             ACTION_START -> {
                 val url = intent.getStringExtra(EXTRA_URL).orEmpty().trim()
                 if (url.isBlank()) {
-                    if (activeJob == null && queue.isEmpty()) stopSelf()
+                    checkIdleShutdown()
                     return START_NOT_STICKY
                 }
                 val title = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Caliber Download"
@@ -169,11 +176,7 @@ class MediaDownloadService : Service() {
                     continuePartial = intent.getBooleanExtra(EXTRA_CONTINUE, false)
                 )
                 val jobKey = stableJobKey(url, opts)
-
-                // Immediately satisfy Android foreground timing rule
-                if (activeJob == null) {
-                    startForegroundProgress(title, "Starting download...", 0, null)
-                }
+                ensureForeground(title, "Starting download...")
 
                 serviceScope.launch {
                     val recordId = downloadDao.insert(
@@ -193,65 +196,78 @@ class MediaDownloadService : Service() {
                             jobKey = jobKey
                         )
                     )
-                    queue.add(
-                        QueuedJob(
-                            recordId = recordId,
-                            url = url,
-                            title = title,
-                            thumbnailUrl = thumbUrl,
-                            options = opts,
-                            jobKey = jobKey
-                        )
-                    )
-                    updateQueueCountState()
-                    processNextIfIdle()
+                    queue.add(QueuedJob(recordId, url, title, thumbUrl, opts, jobKey))
+                    publishAggregateState()
+                    dispatchAvailableSlots()
                 }
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun processNextIfIdle() {
+    private fun dispatchAvailableSlots() {
+        val maxParallel = MediaDownloadPrefs.getMaxConcurrent(applicationContext)
         synchronized(this) {
-            if (activeJob?.isActive == true) return
-            val next = queue.poll()
-            if (next == null) {
-                currentJobInfo = null
-                stopForegroundCompat()
-                stopSelf()
-                return
-            }
-            pauseRequested = false
-            cancelRequested = false
-            currentJobInfo = next
-            activeJob = serviceScope.launch {
-                runJob(next)
-                synchronized(this@MediaDownloadService) {
-                    activeJob = null
-                    currentJobInfo = null
+            while (runningJobs.size < maxParallel) {
+                val next = queue.poll() ?: break
+                val slot = allocateNotifSlot()
+                notifSlots[next.recordId] = slot
+                runningInfo[next.recordId] = next
+                pauseFlags[next.recordId] = false
+                cancelFlags[next.recordId] = false
+                runningProgress[next.recordId] = ActiveJobProgress(next.recordId, next.title, 0f, "Starting...")
+                val job = serviceScope.launch {
+                    try {
+                        runJob(next, slot)
+                    } finally {
+                        runningJobs.remove(next.recordId)
+                        runningInfo.remove(next.recordId)
+                        runningProgress.remove(next.recordId)
+                        pauseFlags.remove(next.recordId)
+                        cancelFlags.remove(next.recordId)
+                        val oldSlot = notifSlots.remove(next.recordId)
+                        if (oldSlot != null && oldSlot != SUMMARY_NOTIF_ID) {
+                            runCatching { NotificationManagerCompat.from(this@MediaDownloadService).cancel(oldSlot) }
+                        }
+                        publishAggregateState()
+                        dispatchAvailableSlots()
+                        checkIdleShutdown()
+                    }
                 }
-                processNextIfIdle()
+                runningJobs[next.recordId] = job
+            }
+        }
+        publishAggregateState()
+    }
+
+    private fun allocateNotifSlot(): Int {
+        val used = notifSlots.values.toSet()
+        for (i in 1..6) {
+            val id = SLOT_NOTIF_BASE + i
+            if (id !in used) return id
+        }
+        return SLOT_NOTIF_BASE + 7
+    }
+
+    private fun checkIdleShutdown() {
+        synchronized(this) {
+            if (runningJobs.isEmpty() && queue.isEmpty()) {
+                stopAllAndSelf()
             }
         }
     }
 
-    private suspend fun runJob(job: QueuedJob) {
-        val thumbBitmap = job.thumbnailUrl?.let { fetchThumbnail(it) }
-        val qLeft = queue.size
-        val queuePrefix = if (qLeft > 0) "(+${qLeft} queued) " else ""
+    private fun stopAllAndSelf() {
+        foregroundStarted = false
+        stopForegroundCompat()
+        stopSelf()
+    }
 
+    private suspend fun runJob(job: QueuedJob, notifId: Int) {
+        val thumbBitmap = job.thumbnailUrl?.let { fetchThumbnail(it) }
         downloadDao.updateProgress(job.recordId, "DOWNLOADING", 0f, null)
-        _state.value = DownloadServiceState(
-            isDownloading = true,
-            activeRecordId = job.recordId,
-            title = job.title,
-            url = job.url,
-            progressFraction = 0f,
-            statusText = "${queuePrefix}Starting download...",
-            isError = false,
-            queueRemaining = qLeft
-        )
-        updateProgressNotification(job.title, "${queuePrefix}Starting download...", 0, thumbBitmap)
+        updateJobNotification(notifId, job, "Starting download...", 0, thumbBitmap)
+        publishAggregateState()
 
         val engine = MediaEngineProvider.get(applicationContext)
         var lastNotifyTime = 0L
@@ -261,21 +277,15 @@ class MediaDownloadService : Service() {
         val onProgress: (Float, String) -> Unit = { frac, status ->
             val clamped = frac.coerceIn(0f, 1f)
             val pct = (clamped * 100f).toInt().coerceIn(0, 100)
-            val rem = queue.size
-            val text = if (rem > 0) "(+$rem queued) $status" else status
-            _state.value = _state.value.copy(
-                isDownloading = true,
-                activeRecordId = job.recordId,
-                progressFraction = clamped,
-                statusText = text,
-                isError = false,
-                queueRemaining = rem
-            )
+            runningProgress[job.recordId] = ActiveJobProgress(job.recordId, job.title, clamped, status)
+            publishAggregateState()
+
             val now = System.currentTimeMillis()
-            if (pct != lastPct && (now - lastNotifyTime >= 400L || pct == 100 || pct == 0)) {
+            if (pct != lastPct && (now - lastNotifyTime >= 450L || pct == 100 || pct == 0)) {
                 lastNotifyTime = now
                 lastPct = pct
-                updateProgressNotification(job.title, text, pct, thumbBitmap)
+                updateJobNotification(notifId, job, status, pct, thumbBitmap)
+                updateForegroundSummary()
             }
             if (now - lastDbUpdateTime >= 1500L) {
                 lastDbUpdateTime = now
@@ -292,7 +302,7 @@ class MediaDownloadService : Service() {
                 engine.download(job.url, job.options.audioOnly, job.options.quality) { frac ->
                     onProgress(frac, "${(frac * 100f).toInt()}%")
                 }.map { f ->
-                    com.example.tools.PublishedMedia(
+                    PublishedMedia(
                         file = f,
                         contentUri = null,
                         sizeBytes = f.length(),
@@ -301,32 +311,21 @@ class MediaDownloadService : Service() {
                 }
             }
         } catch (e: CancellationException) {
-            if (pauseRequested) {
-                val p = _state.value.progressFraction
+            val isPause = pauseFlags[job.recordId] == true
+            val p = runningProgress[job.recordId]?.progress ?: 0f
+            if (isPause) {
                 downloadDao.updateProgress(job.recordId, "PAUSED", p, null)
-                _state.value = DownloadServiceState(
-                    isDownloading = false,
-                    activeRecordId = job.recordId,
-                    title = job.title,
-                    url = job.url,
-                    progressFraction = p,
-                    statusText = "Paused (${(p * 100).toInt()}%). Tap Resume to continue.",
-                    isError = false,
-                    queueRemaining = queue.size
-                )
                 showPausedNotification(job, p, thumbBitmap)
+                _state.value = _state.value.copy(
+                    statusText = "Paused ${job.title} (${(p * 100).toInt()}%)",
+                    isError = false
+                )
             } else {
                 YoutubeDlMediaEngine.deleteTempJobDir(applicationContext, job.jobKey)
                 downloadDao.updateProgress(job.recordId, "CANCELLED", 0f, null)
-                _state.value = DownloadServiceState(
-                    isDownloading = false,
-                    activeRecordId = job.recordId,
-                    title = job.title,
-                    url = job.url,
-                    progressFraction = 0f,
-                    statusText = "Download cancelled.",
-                    isError = false,
-                    queueRemaining = queue.size
+                _state.value = _state.value.copy(
+                    statusText = "Cancelled ${job.title}",
+                    isError = false
                 )
             }
             return
@@ -339,7 +338,7 @@ class MediaDownloadService : Service() {
                 val doneMsg = "Saved $displayName$sizeLabel to ${media.folderLabel}!"
                 downloadDao.markFinished(
                     id = job.recordId,
-                    title = if (job.title == "Caliber Download" && media.itemCount == 1) media.file.nameWithoutExtension else job.title,
+                    title = if ((job.title == "Caliber Download" || job.title.endsWith("Media")) && media.itemCount == 1) media.file.nameWithoutExtension else job.title,
                     fileName = media.file.name,
                     uri = media.contentUri,
                     sizeBytes = media.sizeBytes,
@@ -348,15 +347,9 @@ class MediaDownloadService : Service() {
                     errorMessage = null,
                     completedAt = System.currentTimeMillis()
                 )
-                _state.value = DownloadServiceState(
-                    isDownloading = queue.isNotEmpty(),
-                    activeRecordId = -1L,
-                    title = job.title,
-                    url = job.url,
-                    progressFraction = 1f,
+                _state.value = _state.value.copy(
                     statusText = doneMsg,
                     isError = false,
-                    queueRemaining = queue.size,
                     completedFileName = media.file.name
                 )
                 val mime = if (job.options.audioOnly) "audio/*" else "video/*"
@@ -370,6 +363,7 @@ class MediaDownloadService : Service() {
             },
             onFailure = { err ->
                 val msg = err.localizedMessage ?: "Download failed."
+                val p = runningProgress[job.recordId]?.progress ?: 0f
                 downloadDao.markFinished(
                     id = job.recordId,
                     title = job.title,
@@ -377,22 +371,13 @@ class MediaDownloadService : Service() {
                     uri = null,
                     sizeBytes = 0L,
                     status = "FAILED",
-                    progress = _state.value.progressFraction,
+                    progress = p,
                     errorMessage = msg,
                     completedAt = System.currentTimeMillis()
                 )
-                _state.value = DownloadServiceState(
-                    isDownloading = queue.isNotEmpty(),
-                    activeRecordId = -1L,
-                    title = job.title,
-                    url = job.url,
-                    progressFraction = 0f,
-                    statusText = msg,
-                    isError = true,
-                    queueRemaining = queue.size
-                )
+                _state.value = _state.value.copy(statusText = msg, isError = true)
                 showResultNotification(
-                    title = "Download failed",
+                    title = "Download failed: ${job.title}",
                     body = msg,
                     thumbBitmap = thumbBitmap,
                     contentUri = null,
@@ -402,111 +387,133 @@ class MediaDownloadService : Service() {
         )
     }
 
-    private fun updateQueueCountState() {
-        _state.value = _state.value.copy(queueRemaining = queue.size)
+    private fun publishAggregateState() {
+        val snap = runningProgress.toMap()
+        val first = snap.values.firstOrNull()
+        val avgProgress = if (snap.isNotEmpty()) snap.values.map { it.progress }.average().toFloat() else _state.value.progressFraction
+        _state.value = _state.value.copy(
+            isDownloading = snap.isNotEmpty(),
+            activeRecordId = first?.recordId ?: -1L,
+            activeCount = snap.size,
+            title = if (snap.size > 1) "${snap.size} active downloads" else first?.title ?: _state.value.title,
+            progressFraction = avgProgress.coerceIn(0f, 1f),
+            statusText = when {
+                snap.size > 1 -> "${snap.size} active" + (if (queue.isNotEmpty()) " · ${queue.size} queued" else "") + " · ${(avgProgress * 100).toInt()}%"
+                first != null -> first.status + (if (queue.isNotEmpty()) " (+${queue.size} queued)" else "")
+                else -> _state.value.statusText
+            },
+            queueRemaining = queue.size,
+            activeJobs = snap
+        )
     }
 
-    private fun fetchThumbnail(urlString: String): Bitmap? {
-        thumbCache[urlString]?.let { return it }
-        return runCatching {
-            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3000
-                readTimeout = 3000
-                instanceFollowRedirects = true
-            }
-            try {
-                if (conn.responseCode !in 200..299) return@runCatching null
-                val raw = conn.inputStream.use { BitmapFactory.decodeStream(it) } ?: return@runCatching null
-                val scaled = Bitmap.createScaledBitmap(raw, 192, 192, true)
-                thumbCache[urlString] = scaled
-                scaled
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrNull()
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onDestroy() {
-        activeJob?.cancel()
-        serviceScope.cancel()
-        super.onDestroy()
-    }
-
-    private fun startForegroundProgress(title: String, text: String, progressPct: Int, largeIcon: Bitmap?) {
-        val notification = buildProgressNotification(title, text, progressPct, largeIcon)
+    private fun ensureForeground(title: String, text: String) {
+        if (foregroundStarted) return
+        val notification = NotificationCompat.Builder(this, CaliberNotificationHelper.DOWNLOAD_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openAppPendingIntent())
+            .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                PROGRESS_NOTIF_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
+            startForeground(SUMMARY_NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
-            startForeground(PROGRESS_NOTIF_ID, notification)
+            startForeground(SUMMARY_NOTIF_ID, notification)
         }
+        foregroundStarted = true
     }
 
-    private fun updateProgressNotification(title: String, text: String, progressPct: Int, largeIcon: Bitmap?) {
+    private fun updateForegroundSummary() {
         if (!CaliberNotificationHelper.hasNotificationPermission(this)) return
-        runCatching {
-            NotificationManagerCompat.from(this).notify(
-                PROGRESS_NOTIF_ID,
-                buildProgressNotification(title, text, progressPct, largeIcon)
-            )
+        val count = runningProgress.size
+        val queued = queue.size
+        val title = if (count <= 1) runningProgress.values.firstOrNull()?.title ?: "Caliber Downloads" else "$count downloads running"
+        val avg = if (count > 0) (runningProgress.values.map { it.progress }.average() * 100).toInt() else 0
+        val text = buildString {
+            append(if (count <= 1) runningProgress.values.firstOrNull()?.status ?: "$avg%" else "$avg% overall")
+            if (queued > 0) append(" · $queued queued")
         }
+        val n = NotificationCompat.Builder(this, CaliberNotificationHelper.DOWNLOAD_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setProgress(100, avg.coerceIn(0, 100), avg <= 0)
+            .setContentIntent(openAppPendingIntent())
+            .build()
+        runCatching { NotificationManagerCompat.from(this).notify(SUMMARY_NOTIF_ID, n) }
     }
 
-    private fun buildProgressNotification(title: String, text: String, progressPct: Int, largeIcon: Bitmap?) =
-        NotificationCompat.Builder(this, CaliberNotificationHelper.DOWNLOAD_CHANNEL_ID)
+    private fun updateJobNotification(
+        notifId: Int,
+        job: QueuedJob,
+        text: String,
+        progressPct: Int,
+        largeIcon: Bitmap?
+    ) {
+        if (!CaliberNotificationHelper.hasNotificationPermission(this)) return
+        val pausePi = PendingIntent.getService(
+            this,
+            (job.recordId % 1000).toInt() + 1000,
+            Intent(this, MediaDownloadService::class.java).apply {
+                action = ACTION_PAUSE
+                putExtra(EXTRA_RECORD_ID, job.recordId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val cancelPi = PendingIntent.getService(
+            this,
+            (job.recordId % 1000).toInt() + 2000,
+            Intent(this, MediaDownloadService::class.java).apply {
+                action = ACTION_CANCEL
+                putExtra(EXTRA_RECORD_ID, job.recordId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(this, CaliberNotificationHelper.DOWNLOAD_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setLargeIcon(largeIcon)
-            .setContentTitle(title)
+            .setContentTitle(job.title)
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setProgress(100, progressPct.coerceIn(0, 100), progressPct <= 0)
             .setContentIntent(openAppPendingIntent())
-            .addAction(
-                android.R.drawable.ic_media_pause,
-                "Pause",
-                serviceActionPendingIntent(ACTION_PAUSE, 2)
-            )
-            .addAction(
-                android.R.drawable.ic_menu_close_clear_cancel,
-                "Cancel",
-                serviceActionPendingIntent(ACTION_CANCEL, 1)
-            )
+            .addAction(android.R.drawable.ic_media_pause, "Pause", pausePi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelPi)
             .build()
+        runCatching { NotificationManagerCompat.from(this).notify(notifId, n) }
+    }
 
     private fun showPausedNotification(job: QueuedJob, progress: Float, largeIcon: Bitmap?) {
         if (!CaliberNotificationHelper.hasNotificationPermission(this)) return
-        val resumeIntent = Intent(this, MediaDownloadService::class.java).apply {
-            action = ACTION_RESUME
-            putExtra(EXTRA_RECORD_ID, job.recordId)
-        }
         val resumePi = PendingIntent.getService(
             this,
-            (job.recordId % 1000).toInt() + 100,
-            resumeIntent,
+            (job.recordId % 1000).toInt() + 3000,
+            Intent(this, MediaDownloadService::class.java).apply {
+                action = ACTION_RESUME
+                putExtra(EXTRA_RECORD_ID, job.recordId)
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notification = NotificationCompat.Builder(this, CaliberNotificationHelper.DOWNLOAD_DONE_CHANNEL_ID)
+        val n = NotificationCompat.Builder(this, CaliberNotificationHelper.DOWNLOAD_DONE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setLargeIcon(largeIcon)
             .setContentTitle("Paused: ${job.title}")
-            .setContentText("${(progress * 100).toInt()}% downloaded — tap Resume to continue.")
+            .setContentText("${(progress * 100).toInt()}% saved — tap Resume to continue.")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(openAppPendingIntent())
             .addAction(android.R.drawable.ic_media_play, "Resume", resumePi)
             .build()
         runCatching {
-            NotificationManagerCompat.from(this).notify(
-                DONE_NOTIF_ID_BASE + ((job.recordId % 400).toInt()),
-                notification
-            )
+            NotificationManagerCompat.from(this).notify(DONE_NOTIF_ID_BASE + ((job.recordId % 400).toInt()), n)
         }
     }
 
@@ -530,36 +537,31 @@ class MediaDownloadService : Service() {
 
         if (!contentUri.isNullOrBlank() && !mimeType.isNullOrBlank()) {
             val uri = Uri.parse(contentUri)
-            val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mimeType)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
             val openPi = PendingIntent.getActivity(
                 this,
                 ((System.currentTimeMillis() % 10000).toInt()) + 200,
-                openIntent,
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mimeType)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val shareIntent = Intent.createChooser(
-                Intent(Intent.ACTION_SEND).apply {
-                    type = mimeType
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                },
-                "Share media"
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
             val sharePi = PendingIntent.getActivity(
                 this,
                 ((System.currentTimeMillis() % 10000).toInt()) + 300,
-                shareIntent,
+                Intent.createChooser(
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    },
+                    "Share media"
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder.addAction(android.R.drawable.ic_media_play, "Open", openPi)
             builder.addAction(android.R.drawable.ic_menu_share, "Share", sharePi)
         }
-
         runCatching {
             NotificationManagerCompat.from(this).notify(
                 DONE_NOTIF_ID_BASE + ((System.currentTimeMillis() % 500).toInt()),
@@ -568,27 +570,34 @@ class MediaDownloadService : Service() {
         }
     }
 
-    private fun openAppPendingIntent(): PendingIntent {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        return PendingIntent.getActivity(
-            this,
-            0,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+    private fun fetchThumbnail(urlString: String): Bitmap? {
+        thumbCache[urlString]?.let { return it }
+        return runCatching {
+            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                instanceFollowRedirects = true
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val raw = conn.inputStream.use { BitmapFactory.decodeStream(it) } ?: return@runCatching null
+                val scaled = Bitmap.createScaledBitmap(raw, 192, 192, true)
+                thumbCache[urlString] = scaled
+                scaled
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
-    private fun serviceActionPendingIntent(actionName: String, reqCode: Int): PendingIntent {
-        val intent = Intent(this, MediaDownloadService::class.java).apply { action = actionName }
-        return PendingIntent.getService(
-            this,
-            reqCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
+    private fun openAppPendingIntent(): PendingIntent = PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
 
     private fun stopForegroundCompat() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -597,6 +606,14 @@ class MediaDownloadService : Service() {
             @Suppress("DEPRECATION")
             stopForeground(true)
         }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        runningJobs.values.forEach { it.cancel() }
+        serviceScope.cancel()
+        super.onDestroy()
     }
 
     companion object {
@@ -619,7 +636,8 @@ class MediaDownloadService : Service() {
         private const val EXTRA_SKIP_SPONSORS = "extra_skip_sponsors"
         private const val EXTRA_CONTINUE = "extra_continue"
 
-        private const val PROGRESS_NOTIF_ID = 8401
+        private const val SUMMARY_NOTIF_ID = 8400
+        private const val SLOT_NOTIF_BASE = 8410
         private const val DONE_NOTIF_ID_BASE = 8500
 
         private val _state = MutableStateFlow(DownloadServiceState())
@@ -652,9 +670,10 @@ class MediaDownloadService : Service() {
             ContextCompat.startForegroundService(context.applicationContext, intent)
         }
 
-        fun pause(context: Context) {
+        fun pause(context: Context, recordId: Long = -1L) {
             val intent = Intent(context.applicationContext, MediaDownloadService::class.java).apply {
                 action = ACTION_PAUSE
+                putExtra(EXTRA_RECORD_ID, recordId)
             }
             runCatching { context.applicationContext.startService(intent) }
         }
@@ -667,9 +686,10 @@ class MediaDownloadService : Service() {
             ContextCompat.startForegroundService(context.applicationContext, intent)
         }
 
-        fun cancel(context: Context) {
+        fun cancel(context: Context, recordId: Long = -1L) {
             val intent = Intent(context.applicationContext, MediaDownloadService::class.java).apply {
                 action = ACTION_CANCEL
+                putExtra(EXTRA_RECORD_ID, recordId)
             }
             runCatching { context.applicationContext.startService(intent) }
         }

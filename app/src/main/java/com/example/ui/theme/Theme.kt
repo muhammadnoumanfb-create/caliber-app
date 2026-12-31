@@ -69,6 +69,19 @@ private val DarkEspressoColors = darkColorScheme(
     onError = Color.White,
 )
 
+private val PureOledColors = DarkEspressoColors.copy(
+    background = Color(0xFF000000),
+    surface = Color(0xFF0A0A0A),
+    surfaceVariant = Color(0xFF141414),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF080808),
+    surfaceContainer = Color(0xFF111111),
+    surfaceContainerHigh = Color(0xFF181818),
+    surfaceContainerHighest = Color(0xFF202020),
+    outline = Color(0xFF2C2C2C),
+    outlineVariant = Color(0xFF1F1F1F),
+)
+
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
@@ -80,9 +93,14 @@ val AppShapes = Shapes(
 @Composable
 fun ITToolsTheme(
     darkTheme: Boolean = false,
+    pureOled: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) DarkEspressoColors else LightStudioColors
+    val colorScheme = when {
+        pureOled -> PureOledColors
+        darkTheme -> DarkEspressoColors
+        else -> LightStudioColors
+    }
     MaterialTheme(
         colorScheme = colorScheme,
         typography = AppTypography,

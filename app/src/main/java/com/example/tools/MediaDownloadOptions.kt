@@ -11,6 +11,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
+enum class FileNameTemplate(val label: String, val pattern: String) {
+    TITLE("Title", "%(title).80s.%(ext)s"),
+    CHANNEL_TITLE("Channel - Title", "%(uploader).25s - %(title).55s.%(ext)s"),
+    DATE_TITLE("Date - Title", "%(upload_date)s - %(title).60s.%(ext)s")
+}
+
 data class MediaDownloadOptions(
     val audioOnly: Boolean = false,
     val quality: String = "1080",
@@ -22,9 +28,11 @@ data class MediaDownloadOptions(
     val skipSponsors: Boolean = false,
     val continuePartial: Boolean = false
 ) {
+    val isFastM4a: Boolean get() = audioOnly && quality.equals("m4a", ignoreCase = true)
+
     fun shortLabel(): String = buildString {
         if (audioOnly) {
-            append("Audio MP3")
+            append(if (isFastM4a) "Fast M4A" else "Audio MP3")
         } else {
             append(if (quality.equals("best", true)) "Best MP4" else "${quality.removeSuffix("p")}p")
             if (h264Compatible) append(" H.264")
@@ -50,6 +58,12 @@ object MediaDownloadPrefs {
     private const val KEY_EMBED_SUBS = "last_embed_subs"
     private const val KEY_SKIP_SPONSORS = "last_skip_sponsors"
     private const val KEY_LAST_DISMISSED_CLIP = "last_dismissed_clip"
+    private const val KEY_NAME_TEMPLATE = "file_name_template"
+    private const val KEY_CUSTOM_FOLDER = "custom_folder_name"
+    private const val KEY_AUTO_UPDATE = "auto_update_engine"
+    private const val KEY_LAST_AUTO_UPDATE_MS = "last_auto_update_ms"
+    private const val KEY_LAST_AUTO_UPDATE_STATUS = "last_auto_update_status"
+    private const val KEY_MAX_CONCURRENT = "max_concurrent_downloads"
 
     fun load(context: Context): MediaDownloadOptions {
         val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -71,6 +85,65 @@ object MediaDownloadPrefs {
             .putBoolean(KEY_EMBED_SUBS, options.embedSubs)
             .putBoolean(KEY_SKIP_SPONSORS, options.skipSponsors)
             .apply()
+    }
+
+    fun getFileNameTemplate(context: Context): FileNameTemplate {
+        val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_NAME_TEMPLATE, FileNameTemplate.TITLE.name)
+        return runCatching { FileNameTemplate.valueOf(raw ?: FileNameTemplate.TITLE.name) }
+            .getOrDefault(FileNameTemplate.TITLE)
+    }
+
+    fun setFileNameTemplate(context: Context, template: FileNameTemplate) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_NAME_TEMPLATE, template.name).apply()
+    }
+
+    fun getCustomFolder(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_CUSTOM_FOLDER, "Caliber")
+            ?.replace(Regex("[^a-zA-Z0-9_-]"), "")
+            ?.take(24)
+            ?.ifBlank { "Caliber" } ?: "Caliber"
+
+    fun setCustomFolder(context: Context, folder: String) {
+        val clean = folder.replace(Regex("[^a-zA-Z0-9_-]"), "").take(24).ifBlank { "Caliber" }
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_CUSTOM_FOLDER, clean).apply()
+    }
+
+    fun isAutoUpdateEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_UPDATE, true)
+
+    fun setAutoUpdateEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_UPDATE, enabled).apply()
+    }
+
+    fun getLastAutoUpdateMs(context: Context): Long =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_AUTO_UPDATE_MS, 0L)
+
+    fun getLastAutoUpdateStatus(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_AUTO_UPDATE_STATUS, "") ?: ""
+
+    fun recordEngineUpdate(context: Context, status: String) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_LAST_AUTO_UPDATE_MS, System.currentTimeMillis())
+            .putString(KEY_LAST_AUTO_UPDATE_STATUS, status)
+            .apply()
+    }
+
+    fun getMaxConcurrent(context: Context): Int =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_MAX_CONCURRENT, 3).coerceIn(1, 3)
+
+    fun setMaxConcurrent(context: Context, count: Int) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_MAX_CONCURRENT, count.coerceIn(1, 3)).apply()
     }
 
     fun getLastDismissedClip(context: Context): String =
@@ -99,6 +172,14 @@ fun stableJobKey(url: String, options: MediaDownloadOptions): String {
     ).joinToString("|")
     val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
     return digest.take(8).joinToString("") { "%02x".format(it) }
+}
+
+fun extractAllUrls(rawText: String): List<String> {
+    val regex = Regex("""https?://[^\s<>"{}|\\^`\[\]]+""", RegexOption.IGNORE_CASE)
+    return regex.findAll(rawText)
+        .map { it.value.trimEnd('.', ',', ';', ')', ']') }
+        .distinct()
+        .toList()
 }
 
 fun isLikelyPlaylistUrl(url: String): Boolean {
@@ -138,7 +219,6 @@ data class AppUpdateInfo(
 suspend fun checkGitHubUpdate(currentVersion: String): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
     runCatching {
         val repo = "muhammadnoumanfb-create/caliber-app"
-        // Check GitHub Releases first
         val relUrl = "https://api.github.com/repos/$repo/releases/latest"
         val relConn = (URL(relUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
@@ -162,7 +242,6 @@ suspend fun checkGitHubUpdate(currentVersion: String): Result<AppUpdateInfo> = w
             relConn.disconnect()
         }
 
-        // Fallback: latest successful GitHub Actions APK build
         val runsUrl = "https://api.github.com/repos/$repo/actions/runs?status=success&per_page=1"
         val runsConn = (URL(runsUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000

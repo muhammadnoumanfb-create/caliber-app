@@ -51,6 +51,7 @@ private enum class MediaStudioTab(val label: String) {
 private enum class VideoQualityOption(val label: String, val value: String) {
     Q1080("1080p", "1080"),
     Q720("720p", "720"),
+    Q480("480p", "480"),
     BEST("Best", "best")
 }
 
@@ -114,6 +115,7 @@ fun MediaLinkStudioScreen(
     var preview by remember { mutableStateOf<MediaPreview?>(null) }
     var loadingPreview by remember { mutableStateOf(false) }
     var audioOnly by remember { mutableStateOf(initialPrefs.audioOnly) }
+    var fastM4a by remember { mutableStateOf(initialPrefs.isFastM4a) }
     var quality by remember {
         mutableStateOf(
             VideoQualityOption.entries.firstOrNull { it.value.equals(initialPrefs.quality, true) }
@@ -181,9 +183,10 @@ fun MediaLinkStudioScreen(
         ) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        val effectiveQuality = if (forceAudioOnly) (if (fastM4a) "m4a" else "mp3") else q
         val opts = MediaDownloadOptions(
             audioOnly = forceAudioOnly,
-            quality = q,
+            quality = effectiveQuality,
             h264Compatible = h264Compatible,
             isPlaylist = isPlaylist,
             clipStart = clipStart.trim(),
@@ -192,18 +195,28 @@ fun MediaLinkStudioScreen(
             skipSponsors = skipSponsors
         )
         MediaDownloadPrefs.save(context, opts)
-        val label = preview?.title?.takeIf { it.isNotBlank() } ?: "Caliber Download"
+        val allUrls = extractAllUrls(targetUrl)
+        val batch = if (allUrls.size > 1) allUrls else listOf(targetUrl)
         isError = false
-        statusMsg = if (isDownloading) "Added to queue (${serviceState.queueRemaining + 1} waiting)..." else "Starting download in background..."
-        MediaDownloadService.start(
-            context = context,
-            url = targetUrl,
-            title = label,
-            audioOnly = forceAudioOnly,
-            quality = q,
-            thumbnailUrl = preview?.thumbnailUrl,
-            options = opts
-        )
+        statusMsg = if (batch.size > 1) {
+            "Queued ${batch.size} parallel turbo downloads!"
+        } else if (isDownloading) {
+            "Queued alongside ${serviceState.activeCount} active download(s)!"
+        } else {
+            "Starting turbo download in background..."
+        }
+        batch.forEach { link ->
+            val label = if (batch.size == 1) preview?.title?.takeIf { it.isNotBlank() } ?: "Caliber Download" else "Batch Download"
+            MediaDownloadService.start(
+                context = context,
+                url = link,
+                title = label,
+                audioOnly = forceAudioOnly,
+                quality = effectiveQuality,
+                thumbnailUrl = if (batch.size == 1) preview?.thumbnailUrl else null,
+                options = opts
+            )
+        }
     }
 
     LaunchedEffect(sharedUrl) {
@@ -417,8 +430,9 @@ fun MediaLinkStudioScreen(
                     value = urlInput,
                     onValueChange = { urlInput = it },
                     label = { Text("Paste or share media URL") },
-                    placeholder = { Text("https://example.com/video.mp4 or archive.org link") },
-                    singleLine = true,
+                    placeholder = { Text("Paste 1 link or multiple links (one per line)") },
+                    singleLine = false,
+                    maxLines = 4,
                     trailingIcon = {
                         if (urlInput.isNotEmpty()) {
                             IconButton(
@@ -658,6 +672,25 @@ fun MediaLinkStudioScreen(
                         modifier = Modifier.height(48.dp)
                     )
                 }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = fastM4a,
+                        onClick = { fastM4a = true },
+                        label = { Text("Fast M4A (No Re-Encode)", maxLines = 1, softWrap = false) },
+                        leadingIcon = { Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1.25f).height(46.dp)
+                    )
+                    FilterChip(
+                        selected = !fastM4a,
+                        onClick = { fastM4a = false },
+                        label = { Text("MP3 320k", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.weight(1f).height(46.dp)
+                    )
+                }
             }
 
             // Advanced Pro Options Row: Playlist, Subtitles, SponsorBlock, Clip/Trim
@@ -720,21 +753,23 @@ fun MediaLinkStudioScreen(
                 }
             }
 
+            val detectedBatchCount = remember(urlInput) { extractAllUrls(urlInput).size }
             Button(
                 onClick = {
-                    val target = preview?.url ?: urlInput.trim()
+                    val target = if (detectedBatchCount > 1) urlInput.trim() else (preview?.url ?: urlInput.trim())
                     if (target.isNotBlank()) startEngineDownload(target)
                 },
                 enabled = urlInput.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("media_direct_download_btn")
             ) {
-                Icon(if (isDownloading) Icons.Rounded.Queue else Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
+                Icon(if (isDownloading || detectedBatchCount > 1) Icons.Rounded.Queue else Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     when {
-                        isDownloading && audioOnly -> "Queue Audio (MP3)"
+                        detectedBatchCount > 1 -> "Download All ($detectedBatchCount links)"
+                        isDownloading && audioOnly -> "Queue Audio (${if (fastM4a) "M4A" else "MP3"})"
                         isDownloading -> "Queue Video (${quality.label})"
-                        audioOnly -> "Download Audio (MP3)"
+                        audioOnly -> if (fastM4a) "Fast Download Audio (M4A)" else "Download Audio (MP3)"
                         else -> "Download Video (${quality.label})"
                     }
                 )

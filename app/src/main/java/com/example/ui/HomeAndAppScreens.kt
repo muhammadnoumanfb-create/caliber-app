@@ -9,6 +9,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.notifications.MediaDownloadService
 import com.example.tools.AppUpdateInfo
+import com.example.tools.FileNameTemplate
 import com.example.tools.MediaDownloadOptions
 import com.example.tools.MediaDownloadPrefs
 import com.example.tools.checkGitHubUpdate
@@ -73,11 +74,11 @@ fun ITToolsApp(viewModel: MainViewModel) {
     val systemDark = isSystemInDarkTheme()
     val darkTheme = when (themeMode) {
         ThemeMode.SYSTEM -> systemDark
-        ThemeMode.DARK -> true
+        ThemeMode.DARK, ThemeMode.OLED -> true
         ThemeMode.LIGHT -> false
     }
 
-    ITToolsTheme(darkTheme = darkTheme) {
+    ITToolsTheme(darkTheme = darkTheme, pureOled = themeMode == ThemeMode.OLED) {
         val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
         val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
         val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
@@ -1108,7 +1109,15 @@ private fun SettingsTabContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isUpdatingEngine by remember { mutableStateOf(false) }
-    var engineUpdateStatus by remember { mutableStateOf<String?>(null) }
+    var engineUpdateStatus by remember {
+        mutableStateOf(
+            MediaDownloadPrefs.getLastAutoUpdateStatus(context).takeIf { it.isNotBlank() }
+        )
+    }
+    var autoUpdateEnabled by remember { mutableStateOf(MediaDownloadPrefs.isAutoUpdateEnabled(context)) }
+    var nameTemplate by remember { mutableStateOf(MediaDownloadPrefs.getFileNameTemplate(context)) }
+    var maxParallel by remember { mutableIntStateOf(MediaDownloadPrefs.getMaxConcurrent(context)) }
+    var saveFolder by remember { mutableStateOf(MediaDownloadPrefs.getCustomFolder(context)) }
     var isCheckingAppUpdate by remember { mutableStateOf(false) }
     var appUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var appUpdateError by remember { mutableStateOf<String?>(null) }
@@ -1132,14 +1141,15 @@ private fun SettingsTabContent(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Appearance", style = MaterialTheme.typography.titleMedium)
                     SelectablePillRow(
-                        options = listOf("Studio Paper (Light)", "Espresso (Dark)", "System"),
+                        options = listOf("Light", "Espresso", "OLED", "System"),
                         selectedIndex = when (themeMode) {
                             ThemeMode.LIGHT -> 0
                             ThemeMode.DARK -> 1
-                            ThemeMode.SYSTEM -> 2
+                            ThemeMode.OLED -> 2
+                            ThemeMode.SYSTEM -> 3
                         },
                         onSelected = { idx ->
-                            onSetThemeMode(listOf(ThemeMode.LIGHT, ThemeMode.DARK, ThemeMode.SYSTEM)[idx])
+                            onSetThemeMode(listOf(ThemeMode.LIGHT, ThemeMode.DARK, ThemeMode.OLED, ThemeMode.SYSTEM)[idx])
                         }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
@@ -1188,10 +1198,58 @@ private fun SettingsTabContent(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Download Engine", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Update yt-dlp (Nightly) for the latest YouTube and site compatibility fixes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        "Engine: ${remember { YoutubeDlMediaEngine.engineVersionLabel(context) }} · aria2c 16× turbo ready",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Update Engine (7 days)", style = MaterialTheme.typography.bodyMedium)
+                            Text("Silently updates yt-dlp Nightly in background.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = autoUpdateEnabled,
+                            onCheckedChange = {
+                                autoUpdateEnabled = it
+                                MediaDownloadPrefs.setAutoUpdateEnabled(context, it)
+                            }
+                        )
+                    }
+                    Text("Parallel Downloads", style = MaterialTheme.typography.labelMedium)
+                    SelectablePillRow(
+                        options = listOf("1x", "2x", "3x Turbo"),
+                        selectedIndex = (maxParallel - 1).coerceIn(0, 2),
+                        onSelected = { idx ->
+                            maxParallel = idx + 1
+                            MediaDownloadPrefs.setMaxConcurrent(context, maxParallel)
+                        }
+                    )
+                    Text("File Name Template", style = MaterialTheme.typography.labelMedium)
+                    SelectablePillRow(
+                        options = FileNameTemplate.entries.map { it.label },
+                        selectedIndex = FileNameTemplate.entries.indexOf(nameTemplate).coerceAtLeast(0),
+                        onSelected = { idx ->
+                            nameTemplate = FileNameTemplate.entries[idx]
+                            MediaDownloadPrefs.setFileNameTemplate(context, nameTemplate)
+                        }
+                    )
+                    Text("Save Folder", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Caliber", "Reels", "Media").forEach { folder ->
+                            FilterChip(
+                                selected = saveFolder.equals(folder, true),
+                                onClick = {
+                                    saveFolder = folder
+                                    MediaDownloadPrefs.setCustomFolder(context, folder)
+                                },
+                                label = { Text(folder, maxLines = 1) }
+                            )
+                        }
+                    }
                     OutlinedButton(
                         onClick = {
                             if (isUpdatingEngine) return@OutlinedButton

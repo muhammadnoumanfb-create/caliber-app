@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -17,23 +18,29 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 
 /**
- * [MediaEngine] implementation backed by youtubedl-android (yt-dlp + FFmpeg).
- * Supports max-speed parallel fragments, H.264 WhatsApp-safe mode, playlists,
- * clip/trim sections, subtitles, SponsorBlock, pause/resume (.part persistence),
- * cookies.txt import, and scoped-storage MediaStore publishing.
+ * Turbo [MediaEngine] backed by youtubedl-android (yt-dlp + FFmpeg + aria2c).
+ * Features:
+ * - aria2c 16-connection acceleration with seamless native -N 8 fallback
+ * - Pre-warmed background initialization + silent 7-day auto-update check
+ * - In-memory preview cache for instant repeat/toggle lookups
+ * - Fast M4A (zero re-encode) + MP3 320k + WhatsApp-Safe H.264 + 480p/720p/1080p/Best
+ * - Playlists, Clip/Trim sections, Subtitles, SponsorBlock, Rename templates & Custom folder
+ * - Pause/Resume (.part persistence) + Scoped-storage MediaStore publishing
  */
 class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
 
     private val appContext: Context = context.applicationContext
 
     override suspend fun fetchPreview(url: String): MediaPreview = withContext(Dispatchers.IO) {
-        ensureInitialized(appContext)
         val targetUrl = MediaLinkEngine.extractFirstUrl(url).trim()
         require(targetUrl.isNotBlank()) { "Paste or share a valid link first." }
+        previewCache[targetUrl]?.let { return@withContext it }
 
+        ensureInitialized(appContext)
         val info = fetchInfoWithFallback(targetUrl)
         val title = info.title?.takeIf { it.isNotBlank() }
             ?: info.fulltitle?.takeIf { it.isNotBlank() }
@@ -42,7 +49,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             ?: info.extractor?.takeIf { it.isNotBlank() }
             ?: "yt-dlp"
 
-        MediaPreview(
+        val preview = MediaPreview(
             url = targetUrl,
             title = title,
             thumbnailUrl = info.thumbnail?.takeIf { it.isNotBlank() },
@@ -50,6 +57,8 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             sourceLabel = sourceLabel,
             isDirectDownloadable = true
         )
+        previewCache[targetUrl] = preview
+        preview
     }
 
     override suspend fun download(
@@ -90,44 +99,43 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
 
             val jobDir = tempJobDir(appContext, jobKey).apply { mkdirs() }
             val strategies = buildClientStrategies(targetUrl, appContext)
+            val hasClip = options.clipStart.isNotBlank() || options.clipEnd.isNotBlank()
+            val canUseAria = aria2cReady && !hasClip && !options.isPlaylist
+            val template = MediaDownloadPrefs.getFileNameTemplate(appContext)
+            val folderName = MediaDownloadPrefs.getCustomFolder(appContext)
             var lastFailure: Throwable? = null
             var currentItemIndex = 0
             var totalItems = 0
 
             for ((index, extractorArgs) in strategies.withIndex()) {
+                val tryAria = canUseAria && index == 0
                 if (index > 0) {
                     onProgress(0.02f, "Retrying with alternate client (${index + 1}/${strategies.size})...")
                 } else {
                     onProgress(
                         if (options.continuePartial) 0.05f else 0.01f,
-                        if (options.continuePartial) "Resuming download..." else "Starting download..."
+                        when {
+                            options.continuePartial -> "Resuming download..."
+                            tryAria -> "Turbo starting (16×)..."
+                            else -> "Starting download..."
+                        }
                     )
                 }
 
-                // Only wipe partial files on fresh non-resume attempts after a failed client
                 if (index > 0 && !options.continuePartial) {
                     jobDir.walkBottomUp().forEach { f ->
                         if (f != jobDir && f.isFile) runCatching { f.delete() }
                     }
                 }
 
-                val request = buildDownloadRequest(
+                val attemptOutcome = executeAttempt(
                     targetUrl = targetUrl,
-                    outputDir = jobDir,
+                    jobDir = jobDir,
                     options = options,
                     extractorArgs = extractorArgs,
-                    cookiesFile = cookiesFile(appContext).takeIf { it.exists() && it.length() > 0L }
-                )
-
-                val processId = "caliber-${UUID.randomUUID()}"
-                val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
-                    if (cause != null) {
-                        runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-                    }
-                }
-
-                val attemptResult = try {
-                    YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                    useAria2c = tryAria,
+                    namePattern = template.pattern,
+                    onLine = { progress, eta, line ->
                         itemRegex.find(line)?.let { match ->
                             currentItemIndex = match.groupValues[1].toIntOrNull() ?: currentItemIndex
                             totalItems = match.groupValues[2].toIntOrNull() ?: totalItems
@@ -139,24 +147,40 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                             } else {
                                 rawFrac
                             }
-                            val status = formatProgressStatus(rawFrac, etaInSeconds, line, currentItemIndex, totalItems)
-                            onProgress(overallFrac, status)
+                            onProgress(overallFrac, formatProgressStatus(rawFrac, eta, line, currentItemIndex, totalItems))
                         }
                     }
-                    Result.success(Unit)
-                } catch (e: CancellationException) {
-                    // Keep .part files intact so Pause/Resume works seamlessly!
-                    throw e
-                } catch (t: Throwable) {
-                    Result.failure(t)
-                } finally {
-                    cancelHandle?.dispose()
+                )
+
+                // If aria2c exited with a downloader error on first try, silently fall back to native -N 8 once
+                val finalOutcome = if (attemptOutcome.isFailure && tryAria) {
+                    onProgress(0.02f, "Switching to native turbo (-N 8)...")
+                    executeAttempt(
+                        targetUrl = targetUrl,
+                        jobDir = jobDir,
+                        options = options,
+                        extractorArgs = extractorArgs,
+                        useAria2c = false,
+                        namePattern = template.pattern,
+                        onLine = { progress, eta, line ->
+                            if (progress >= 0f) {
+                                val rawFrac = (progress / 100f).coerceIn(0f, 1f)
+                                onProgress(rawFrac, formatProgressStatus(rawFrac, eta, line, currentItemIndex, totalItems))
+                            }
+                        }
+                    )
+                } else {
+                    attemptOutcome
                 }
 
-                if (attemptResult.isSuccess) {
+                if (finalOutcome.isSuccess) {
                     val mediaFiles = findDownloadedFiles(
                         outputDir = jobDir,
-                        preferredExt = if (options.audioOnly) "mp3" else "mp4",
+                        preferredExt = when {
+                            options.isFastM4a -> "m4a"
+                            options.audioOnly -> "mp3"
+                            else -> "mp4"
+                        },
                         isPlaylist = options.isPlaylist
                     )
                     if (mediaFiles.isEmpty()) {
@@ -164,14 +188,14 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                         break
                     }
 
-                    onProgress(0.98f, "Saving to ${if (options.audioOnly) "Music" else "Movies"}/Caliber...")
+                    onProgress(0.98f, "Saving to ${if (options.audioOnly) "Music" else "Movies"}/$folderName...")
                     var lastPublished: PublishedMedia? = null
                     var totalBytes = 0L
                     for (file in mediaFiles) {
                         val subFolder = if (options.isPlaylist && file.parentFile != jobDir) {
                             file.parentFile?.name?.replace(Regex("[\\\\/:*?\"<>|]"), "_")?.take(40)
                         } else null
-                        val pub = publishToPublicDownloads(appContext, file, options.audioOnly, subFolder)
+                        val pub = publishToPublicDownloads(appContext, file, options.audioOnly, folderName, subFolder)
                         totalBytes += pub.sizeBytes
                         lastPublished = pub
                     }
@@ -183,7 +207,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                     onProgress(1f, if (mediaFiles.size > 1) "Saved ${mediaFiles.size} items" else "Saved ${finalMedia.file.name}")
                     return@runCatching finalMedia
                 } else {
-                    val err = attemptResult.exceptionOrNull()!!
+                    val err = finalOutcome.exceptionOrNull()!!
                     lastFailure = err
                     if (!shouldRetryWithNextClient(targetUrl, err.message.orEmpty()) || index == strategies.lastIndex) {
                         throw IllegalStateException(friendlyErrorMessage(err.message.orEmpty()), err)
@@ -202,14 +226,52 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         }
     }
 
+    private suspend fun executeAttempt(
+        targetUrl: String,
+        jobDir: File,
+        options: MediaDownloadOptions,
+        extractorArgs: String?,
+        useAria2c: Boolean,
+        namePattern: String,
+        onLine: (Float, Long, String) -> Unit
+    ): Result<Unit> {
+        val request = buildDownloadRequest(
+            targetUrl = targetUrl,
+            outputDir = jobDir,
+            options = options,
+            extractorArgs = extractorArgs,
+            useAria2c = useAria2c,
+            namePattern = namePattern,
+            cookiesFile = cookiesFile(appContext).takeIf { it.exists() && it.length() > 0L }
+        )
+        val processId = "caliber-${UUID.randomUUID()}"
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+            }
+        }
+        return try {
+            YoutubeDL.getInstance().execute(request, processId, onLine)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            cancelHandle?.dispose()
+        }
+    }
+
     suspend fun updateEngine(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             ensureInitialized(appContext)
-            when (YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.NIGHTLY)) {
+            val msg = when (YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.NIGHTLY)) {
                 YoutubeDL.UpdateStatus.DONE -> "Updated to latest version"
                 YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Already up to date"
                 null -> "Update check finished"
             }
+            MediaDownloadPrefs.recordEngineUpdate(appContext, msg)
+            msg
         }
     }
 
@@ -221,6 +283,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         for ((index, extractorArgs) in strategies.withIndex()) {
             val request = YoutubeDLRequest(targetUrl).apply {
                 addOption("--no-playlist")
+                addOption("--no-warnings")
                 addOption("--socket-timeout", "15")
                 if (extractorArgs != null) {
                     addOption("--extractor-args", extractorArgs)
@@ -248,15 +311,18 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         outputDir: File,
         options: MediaDownloadOptions,
         extractorArgs: String?,
+        useAria2c: Boolean,
+        namePattern: String,
         cookiesFile: File?
     ): YoutubeDLRequest = YoutubeDLRequest(targetUrl).apply {
         val template = if (options.isPlaylist) {
-            "%(playlist_title).40s/%(playlist_index)02d - %(title).60s.%(ext)s"
+            "%(playlist_title).40s/%(playlist_index)02d - $namePattern"
         } else {
-            "%(title).80s.%(ext)s"
+            namePattern
         }
         addOption("-o", File(outputDir, template).absolutePath)
         addOption("--no-mtime")
+        addOption("--no-warnings")
         addOption("--continue")
         if (options.isPlaylist) {
             addOption("--yes-playlist")
@@ -265,9 +331,14 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             addOption("--no-playlist")
         }
 
-        // Max-speed tuning: parallel fragments + chunked HTTP to saturate full bandwidth
-        addOption("--concurrent-fragments", "8")
-        addOption("--http-chunk-size", "10M")
+        // Max-speed downloading: aria2c 16-connection turbo or native -N 8 parallel fragments
+        if (useAria2c) {
+            addOption("--downloader", "libaria2c.so")
+            addOption("--downloader-args", "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --max-connection-per-server=16")
+        } else {
+            addOption("--concurrent-fragments", "8")
+            addOption("--http-chunk-size", "10M")
+        }
         addOption("--buffer-size", "16K")
         addOption("--retries", "10")
         addOption("--fragment-retries", "10")
@@ -280,7 +351,6 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             addOption("--cookies", cookiesFile.absolutePath)
         }
 
-        // Clip / trim section before download
         val start = options.clipStart.trim()
         val end = options.clipEnd.trim()
         if (start.isNotBlank() || end.isNotBlank()) {
@@ -290,17 +360,23 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             addOption("--force-keyframes-at-cuts")
         }
 
-        // SponsorBlock auto-skip
         if (options.skipSponsors) {
             addOption("--sponsorblock-remove", "sponsor,intro,outro")
         }
 
         if (options.audioOnly) {
-            addOption("-x")
-            addOption("--audio-format", "mp3")
-            addOption("--audio-quality", "0")
-            addOption("--embed-thumbnail")
-            addOption("--add-metadata")
+            if (options.isFastM4a) {
+                // Zero-reencode fast M4A: skips CPU MP3 conversion for 5x faster finish!
+                addOption("-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best")
+                addOption("--embed-thumbnail")
+                addOption("--add-metadata")
+            } else {
+                addOption("-x")
+                addOption("--audio-format", "mp3")
+                addOption("--audio-quality", "0")
+                addOption("--embed-thumbnail")
+                addOption("--add-metadata")
+            }
         } else {
             val numericHeight = options.quality.trim().lowercase().removeSuffix("p").toIntOrNull()
             val formatSelector = when {
@@ -330,12 +406,13 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         preferredExt: String,
         isPlaylist: Boolean
     ): List<File> {
-        val ignoredExts = setOf("part", "ytdl", "temp", "webp", "vtt", "srt", "json", "description")
+        val ignoredExts = setOf("part", "ytdl", "temp", "webp", "vtt", "srt", "json", "description", "aria2")
         val all = outputDir.walkTopDown()
             .filter { file ->
                 file.isFile &&
                     !file.name.endsWith(".part", ignoreCase = true) &&
                     !file.name.endsWith(".ytdl", ignoreCase = true) &&
+                    !file.name.endsWith(".aria2", ignoreCase = true) &&
                     !file.name.endsWith(".temp", ignoreCase = true) &&
                     file.extension.lowercase() !in ignoredExts &&
                     file.length() > 0L
@@ -355,6 +432,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         context: Context,
         tempFile: File,
         audioOnly: Boolean,
+        folderName: String,
         subFolder: String? = null
     ): PublishedMedia {
         val safeName = tempFile.name
@@ -368,7 +446,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             mime.startsWith("video/") -> Environment.DIRECTORY_MOVIES
             else -> Environment.DIRECTORY_DOWNLOADS
         }
-        val folderRel = if (!subFolder.isNullOrBlank()) "$baseDirName/Caliber/$subFolder" else "$baseDirName/Caliber"
+        val folderRel = if (!subFolder.isNullOrBlank()) "$baseDirName/$folderName/$subFolder" else "$baseDirName/$folderName"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val collection = when {
@@ -407,7 +485,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
 
         val publicDir = File(
             Environment.getExternalStoragePublicDirectory(baseDirName),
-            if (!subFolder.isNullOrBlank()) "Caliber/$subFolder" else "Caliber"
+            if (!subFolder.isNullOrBlank()) "$folderName/$subFolder" else folderName
         ).apply { if (!exists()) mkdirs() }
         val destFile = File(publicDir, safeName)
         FileInputStream(tempFile).use { input ->
@@ -445,13 +523,43 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
     companion object {
         private val initLock = Any()
 
-        @Volatile
-        private var initialized = false
+        @Volatile private var initialized = false
+        @Volatile private var aria2cReady = false
 
         private const val COOKIES_FILE_NAME = "youtube_cookies.txt"
+        private const val AUTO_UPDATE_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L
 
+        private val previewCache = ConcurrentHashMap<String, MediaPreview>()
         private val itemRegex = Regex("""Downloading item\s+(\d+)\s+of\s+(\d+)""", RegexOption.IGNORE_CASE)
         private val speedRegex = Regex("""\bat\s+([0-9.]+\s*[KMGTP]?i?B/s)""", RegexOption.IGNORE_CASE)
+
+        fun preWarm(context: Context) {
+            runCatching { ensureInitialized(context.applicationContext) }
+        }
+
+        fun engineVersionLabel(context: Context): String {
+            return runCatching {
+                YoutubeDL.getInstance().versionName(context.applicationContext)
+                    ?: YoutubeDL.getInstance().version(context.applicationContext)
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "yt-dlp bundled"
+        }
+
+        fun maybeAutoUpdateEngine(context: Context) {
+            val appCtx = context.applicationContext
+            if (!MediaDownloadPrefs.isAutoUpdateEnabled(appCtx)) return
+            val last = MediaDownloadPrefs.getLastAutoUpdateMs(appCtx)
+            if (last > 0L && (System.currentTimeMillis() - last) < AUTO_UPDATE_INTERVAL_MS) return
+            runCatching {
+                ensureInitialized(appCtx)
+                val status = YoutubeDL.getInstance().updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.NIGHTLY)
+                val msg = when (status) {
+                    YoutubeDL.UpdateStatus.DONE -> "Auto-updated (${engineVersionLabel(appCtx)})"
+                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Up to date"
+                    null -> "Checked"
+                }
+                MediaDownloadPrefs.recordEngineUpdate(appCtx, msg)
+            }
+        }
 
         fun tempJobDir(appContext: Context, jobKey: String): File {
             val base = File(
@@ -471,6 +579,10 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                 if (initialized) return
                 YoutubeDL.getInstance().init(appContext)
                 FFmpeg.getInstance().init(appContext)
+                aria2cReady = runCatching {
+                    Aria2c.getInstance().init(appContext)
+                    true
+                }.getOrDefault(false)
                 initialized = true
             }
         }
@@ -567,11 +679,11 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             val lower = raw.lowercase()
             return when {
                 lower.contains("not a bot") || lower.contains("sign in to confirm") ->
-                    "YouTube blocked anonymous access on this network (bot check). Tap 'Import cookies.txt' below, switch Wi-Fi/Mobile Data, or tap 'Update Engine' and retry."
+                    "YouTube blocked anonymous access on this network (bot check). Tap 'Import cookies.txt', switch Wi-Fi/Mobile Data, or tap 'Update Engine'."
                 lower.contains("sabr") ->
-                    "YouTube returned SABR-only streams for this session. Try importing cookies.txt or tapping 'Update Engine'."
+                    "YouTube returned SABR-only streams. Try importing cookies.txt or tapping 'Update Engine'."
                 lower.contains("requested format is not available") ->
-                    "Requested quality isn't available for this video. Try selecting 'Best' or turning off H.264 mode."
+                    "Requested quality isn't available for this video. Try 'Best' or turn off H.264 mode."
                 lower.contains("permission denied") || lower.contains("eacces") ->
                     "Storage write denied. Please update to the latest build and retry."
                 raw.isBlank() -> "Download failed."
