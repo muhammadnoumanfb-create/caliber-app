@@ -81,30 +81,33 @@ fun VideoFrameGrabberScreen(
         }
     }
 
-    // Auto-load video handed off from Downloads -> "4K Frame" shortcut
+    // Auto-load video handed off from Downloads -> "4K Frame" shortcut.
+    // Launch on scope so clearing initialVideoUri doesn't cancel the in-flight load.
     LaunchedEffect(initialVideoUri) {
         val raw = initialVideoUri ?: return@LaunchedEffect
         val parsed = runCatching { Uri.parse(raw) }.getOrNull() ?: return@LaunchedEffect
         onConsumeInitialUri()
-        videoUri = parsed
-        videoInfo = null
-        currentFrame = null
-        positionUs = 0L
-        statusMsg = null
-        isError = false
-        loadingInfo = true
-        val res = VideoFrameGrabberEngine.loadVideoInfo(context, parsed)
-        loadingInfo = false
-        res.fold(
-            onSuccess = { info ->
-                videoInfo = info
-                currentFrame = VideoFrameGrabberEngine.extractExactFrame(context, parsed, 0L)
-            },
-            onFailure = { err ->
-                isError = true
-                statusMsg = err.localizedMessage ?: "Could not load video metadata."
-            }
-        )
+        scope.launch {
+            videoUri = parsed
+            videoInfo = null
+            currentFrame = null
+            positionUs = 0L
+            statusMsg = null
+            isError = false
+            loadingInfo = true
+            val res = VideoFrameGrabberEngine.loadVideoInfo(context, parsed)
+            loadingInfo = false
+            res.fold(
+                onSuccess = { info ->
+                    videoInfo = info
+                    currentFrame = VideoFrameGrabberEngine.extractExactFrame(context, parsed, 0L)
+                },
+                onFailure = { err ->
+                    isError = true
+                    statusMsg = err.localizedMessage ?: "Could not load video metadata."
+                }
+            )
+        }
     }
 
     // Debounced exact full-resolution frame extraction as the scrubber moves

@@ -727,7 +727,7 @@ fun MediaLinkStudioScreen(
                     FilterChip(
                         selected = embedSubs,
                         onClick = { embedSubs = !embedSubs },
-                        label = { Text("Embed Subs (EN)", maxLines = 1, softWrap = false) },
+                        label = { Text("Embed Subs (${subtitleLang.uppercase()})", maxLines = 1, softWrap = false) },
                         leadingIcon = { Icon(Icons.Rounded.Subtitles, null, modifier = Modifier.size(16.dp)) },
                         modifier = Modifier.height(44.dp)
                     )
