@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">Caliber</string>
+    <string name="shortcut_download_short">Download Link</string>
+    <string name="shortcut_download_long">Download Clipboard Link</string>
+    <string name="shortcut_frame_short">4K Frame</string>
+    <string name="shortcut_frame_long">4K Video Frame Grabber</string>
+    <string name="shortcut_studio_short">Media Studio</string>
+    <string name="shortcut_studio_long">Open Media Link Studio</string>
 </resources>

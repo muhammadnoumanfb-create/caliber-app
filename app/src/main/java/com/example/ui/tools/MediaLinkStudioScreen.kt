@@ -136,6 +136,7 @@ fun MediaLinkStudioScreen(
     var clipStart by remember { mutableStateOf("") }
     var clipEnd by remember { mutableStateOf("") }
     var clipboardUrl by remember { mutableStateOf<String?>(null) }
+    var showCookiesHelp by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -972,6 +973,33 @@ fun MediaLinkStudioScreen(
                         Text("Clear")
                     }
                 }
+                IconButton(
+                    onClick = { showCookiesHelp = true },
+                    modifier = Modifier.size(48.dp).testTag("media_cookies_help_btn")
+                ) {
+                    Icon(
+                        Icons.Rounded.HelpOutline,
+                        contentDescription = "cookies.txt guide",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (showCookiesHelp) {
+                AlertDialog(
+                    onDismissRequest = { showCookiesHelp = false },
+                    title = { Text("YouTube Bot Check Fix") },
+                    text = {
+                        Text(
+                            "If YouTube blocks anonymous downloads on your Wi-Fi:\n\n" +
+                                "1. Try switching briefly to Mobile Data or tap Update Engine.\n" +
+                                "2. Or export Netscape cookies.txt from YouTube in Chrome/Firefox (e.g. 'Get cookies.txt LOCALLY' extension).\n" +
+                                "3. Tap Import cookies.txt and pick that file — Caliber stores it privately on your device only."
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showCookiesHelp = false }) { Text("Got it") }
+                    }
+                )
             }
         } else if (activeTab == MediaStudioTab.DOWNLOADS) {
             DownloadsHistorySection(onOpenFrameGrabber = onOpenFrameGrabber)

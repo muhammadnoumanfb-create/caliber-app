@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_download_clipboard"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_download_short"
+        android:shortcutLongLabel="@string/shortcut_download_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.ittools.vktmrx"
+            android:targetClass="com.example.QuickShareDownloadActivity">
+            <extra
+                android:name="extra_from_tile"
+                android:value="true" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_frame_grabber"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_frame_short"
+        android:shortcutLongLabel="@string/shortcut_frame_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.ittools.vktmrx"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="open_tool_id"
+                android:value="video_frame_grabber" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_media_studio"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_studio_short"
+        android:shortcutLongLabel="@string/shortcut_studio_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.ittools.vktmrx"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="open_tool_id"
+                android:value="media_link_studio" />
+        </intent>
+    </shortcut>
+</shortcuts>
