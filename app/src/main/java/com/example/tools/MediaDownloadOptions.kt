@@ -26,19 +26,29 @@ data class MediaDownloadOptions(
     val clipEnd: String = "",
     val embedSubs: Boolean = false,
     val skipSponsors: Boolean = false,
-    val continuePartial: Boolean = false
+    val continuePartial: Boolean = false,
+    val thumbnailOnly: Boolean = false
 ) {
     val isFastM4a: Boolean get() = audioOnly && quality.equals("m4a", ignoreCase = true)
 
-    fun shortLabel(): String = buildString {
-        if (audioOnly) {
-            append(if (isFastM4a) "Fast M4A" else "Audio MP3")
-        } else {
-            append(if (quality.equals("best", true)) "Best MP4" else "${quality.removeSuffix("p")}p")
-            if (h264Compatible) append(" H.264")
+    fun shortLabel(): String = when {
+        thumbnailOnly -> "Cover Thumbnail"
+        audioOnly && isFastM4a -> "Audio (M4A)"
+        audioOnly -> "Audio (MP3)"
+        else -> buildString {
+            append(
+                when (quality.lowercase()) {
+                    "best" -> "Max HD Video"
+                    "1080", "1080p" -> "Full HD (1080p)"
+                    "720", "720p" -> "HD (720p)"
+                    "480", "480p" -> "Small (480p)"
+                    else -> "${quality.removeSuffix("p")}p Video"
+                }
+            )
+            if (h264Compatible) append(" · WhatsApp")
+            if (isPlaylist) append(" · Playlist")
+            if (clipStart.isNotBlank() || clipEnd.isNotBlank()) append(" · Clip")
         }
-        if (isPlaylist) append(" · Playlist")
-        if (clipStart.isNotBlank() || clipEnd.isNotBlank()) append(" · Clip")
     }
 }
 
@@ -162,6 +172,7 @@ fun stableJobKey(url: String, options: MediaDownloadOptions): String {
     val raw = listOf(
         url.trim(),
         options.audioOnly,
+        options.thumbnailOnly,
         options.quality.lowercase(),
         options.h264Compatible,
         options.isPlaylist,

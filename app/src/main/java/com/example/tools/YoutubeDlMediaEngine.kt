@@ -177,18 +177,25 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                     val mediaFiles = findDownloadedFiles(
                         outputDir = jobDir,
                         preferredExt = when {
+                            options.thumbnailOnly -> "jpg"
                             options.isFastM4a -> "m4a"
                             options.audioOnly -> "mp3"
                             else -> "mp4"
                         },
-                        isPlaylist = options.isPlaylist
+                        isPlaylist = options.isPlaylist,
+                        thumbnailOnly = options.thumbnailOnly
                     )
                     if (mediaFiles.isEmpty()) {
                         lastFailure = IllegalStateException("Download completed, but output file was missing.")
                         break
                     }
 
-                    onProgress(0.98f, "Saving to ${if (options.audioOnly) "Music" else "Movies"}/$folderName...")
+                    val saveDirLabel = when {
+                        options.thumbnailOnly -> "Pictures"
+                        options.audioOnly -> "Music"
+                        else -> "Movies"
+                    }
+                    onProgress(0.98f, "Saving to $saveDirLabel/$folderName...")
                     var lastPublished: PublishedMedia? = null
                     var totalBytes = 0L
                     for (file in mediaFiles) {
@@ -364,10 +371,17 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             addOption("--sponsorblock-remove", "sponsor,intro,outro")
         }
 
-        if (options.audioOnly) {
+        if (options.thumbnailOnly) {
+            addOption("--skip-download")
+            addOption("--write-thumbnail")
+            addOption("--convert-thumbnails", "jpg")
+        } else if (options.audioOnly) {
             if (options.isFastM4a) {
-                // Zero-reencode fast M4A: skips CPU MP3 conversion for 5x faster finish!
+                // Prefer native m4a audio-only stream; -x ensures even /best fallbacks extract audio only (~3MB, not 54MB video!)
                 addOption("-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best")
+                addOption("-x")
+                addOption("--audio-format", "m4a")
+                addOption("--audio-quality", "0")
                 addOption("--embed-thumbnail")
                 addOption("--add-metadata")
             } else {
@@ -404,9 +418,14 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
     private fun findDownloadedFiles(
         outputDir: File,
         preferredExt: String,
-        isPlaylist: Boolean
+        isPlaylist: Boolean,
+        thumbnailOnly: Boolean = false
     ): List<File> {
-        val ignoredExts = setOf("part", "ytdl", "temp", "webp", "vtt", "srt", "json", "description", "aria2")
+        val ignoredExts = if (thumbnailOnly) {
+            setOf("part", "ytdl", "temp", "vtt", "srt", "json", "description", "aria2")
+        } else {
+            setOf("part", "ytdl", "temp", "webp", "vtt", "srt", "json", "description", "aria2")
+        }
         val all = outputDir.walkTopDown()
             .filter { file ->
                 file.isFile &&
@@ -442,6 +461,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         val sizeBytes = tempFile.length()
 
         val baseDirName = when {
+            mime.startsWith("image/") -> Environment.DIRECTORY_PICTURES
             mime.startsWith("audio/") -> Environment.DIRECTORY_MUSIC
             mime.startsWith("video/") -> Environment.DIRECTORY_MOVIES
             else -> Environment.DIRECTORY_DOWNLOADS
@@ -450,6 +470,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val collection = when {
+                mime.startsWith("image/") -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                 mime.startsWith("audio/") -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                 mime.startsWith("video/") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                 else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -517,6 +538,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         "mkv" -> "video/x-matroska"
         "jpg", "jpeg" -> "image/jpeg"
         "png" -> "image/png"
+        "webp" -> "image/webp"
         else -> if (audioOnly) "audio/mpeg" else "video/mp4"
     }
 

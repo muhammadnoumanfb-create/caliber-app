@@ -173,7 +173,8 @@ class MediaDownloadService : Service() {
                     clipEnd = intent.getStringExtra(EXTRA_CLIP_END).orEmpty(),
                     embedSubs = intent.getBooleanExtra(EXTRA_EMBED_SUBS, false),
                     skipSponsors = intent.getBooleanExtra(EXTRA_SKIP_SPONSORS, false),
-                    continuePartial = intent.getBooleanExtra(EXTRA_CONTINUE, false)
+                    continuePartial = intent.getBooleanExtra(EXTRA_CONTINUE, false),
+                    thumbnailOnly = intent.getBooleanExtra(EXTRA_THUMB_ONLY, false)
                 )
                 val jobKey = stableJobKey(url, opts)
                 ensureForeground(title, "Starting download...")
@@ -352,7 +353,11 @@ class MediaDownloadService : Service() {
                     isError = false,
                     completedFileName = media.file.name
                 )
-                val mime = if (job.options.audioOnly) "audio/*" else "video/*"
+                val mime = when {
+                    job.options.thumbnailOnly -> "image/*"
+                    job.options.audioOnly -> "audio/*"
+                    else -> "video/*"
+                }
                 showResultNotification(
                     title = "Download complete",
                     body = "$displayName$sizeLabel saved to ${media.folderLabel}",
@@ -635,6 +640,7 @@ class MediaDownloadService : Service() {
         private const val EXTRA_EMBED_SUBS = "extra_embed_subs"
         private const val EXTRA_SKIP_SPONSORS = "extra_skip_sponsors"
         private const val EXTRA_CONTINUE = "extra_continue"
+        private const val EXTRA_THUMB_ONLY = "extra_thumb_only"
 
         private const val SUMMARY_NOTIF_ID = 8400
         private const val SLOT_NOTIF_BASE = 8410
@@ -666,6 +672,7 @@ class MediaDownloadService : Service() {
                 putExtra(EXTRA_EMBED_SUBS, options.embedSubs)
                 putExtra(EXTRA_SKIP_SPONSORS, options.skipSponsors)
                 putExtra(EXTRA_CONTINUE, options.continuePartial)
+                putExtra(EXTRA_THUMB_ONLY, options.thumbnailOnly)
             }
             ContextCompat.startForegroundService(context.applicationContext, intent)
         }

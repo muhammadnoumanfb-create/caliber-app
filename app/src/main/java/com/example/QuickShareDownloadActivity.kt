@@ -47,8 +47,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Simple, fast translucent Share-Sheet / Quick Settings Tile overlay.
- * Tap once to start a parallel turbo download without leaving your current app.
+ * Simple, beginner-friendly floating download sheet when sharing a link from
+ * YouTube, TikTok, Instagram, Facebook, Chrome, or the Quick Settings tile.
  */
 class QuickShareDownloadActivity : ComponentActivity() {
 
@@ -96,8 +96,8 @@ class QuickShareDownloadActivity : ComponentActivity() {
 
         setContent {
             ITToolsTheme(darkTheme = false) {
-                var h264Safe by remember { mutableStateOf(remembered.h264Compatible) }
-                var skipSponsors by remember { mutableStateOf(remembered.skipSponsors) }
+                var whatsappReady by remember { mutableStateOf(remembered.h264Compatible) }
+                var skipAds by remember { mutableStateOf(remembered.skipSponsors) }
                 var includePlaylist by remember { mutableStateOf(false) }
                 var duplicate by remember { mutableStateOf<DownloadRecordEntity?>(null) }
 
@@ -133,10 +133,10 @@ class QuickShareDownloadActivity : ComponentActivity() {
                             ) { }
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(9.dp)
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // Header with instant thumbnail
+                            // Header with thumbnail preview
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -153,21 +153,28 @@ class QuickShareDownloadActivity : ComponentActivity() {
                                             .background(Color(0xFF1A1816))
                                     )
                                 } else {
-                                    Icon(Icons.Rounded.Download, null, tint = MaterialTheme.colorScheme.primary)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Download, null, tint = MaterialTheme.colorScheme.primary)
+                                    }
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        if (fromTile) "Clipboard Quick Download" else "Quick Download",
+                                        "Save from ${inspected?.platform?.label ?: "Link"}",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1
                                     )
                                     Text(
-                                        extractedUrl,
+                                        "Choose video, audio, or thumbnail",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        maxLines = 1
                                     )
                                 }
                                 IconButton(onClick = { finish() }) {
@@ -182,111 +189,169 @@ class QuickShareDownloadActivity : ComponentActivity() {
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        "Already downloaded (${MediaLinkEngine.formatBytes(dup.sizeBytes)}). Tap below to save again.",
+                                        "Already saved before (${MediaLinkEngine.formatBytes(dup.sizeBytes)}). Tap any option to save again.",
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
                                 }
                             }
 
-                            // 1-Tap Remembered Default
-                            val defaultOpts = remembered.copy(
-                                h264Compatible = h264Safe,
-                                skipSponsors = skipSponsors,
-                                isPlaylist = includePlaylist
+                            // VIDEO Section (Plain English Labels)
+                            Text(
+                                "VIDEO",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Button(
-                                onClick = { launchBackgroundDownload(extractedUrl, displayTitle, thumbUrl, defaultOpts) },
-                                modifier = Modifier.fillMaxWidth().height(48.dp)
-                            ) {
-                                Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("1-Tap: ${defaultOpts.shortLabel()}", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
-                            }
-
-                            // Clean Video Quality Row
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf("Best" to "best", "1080p" to "1080", "720p" to "720", "480p" to "480").forEach { (label, value) ->
-                                    FilledTonalButton(
-                                        onClick = {
-                                            launchBackgroundDownload(
-                                                extractedUrl, displayTitle, thumbUrl,
-                                                remembered.copy(
-                                                    audioOnly = false,
-                                                    quality = value,
-                                                    h264Compatible = h264Safe,
-                                                    skipSponsors = skipSponsors,
-                                                    isPlaylist = includePlaylist
-                                                )
+                                val vidOptions = listOf(
+                                    Triple("Best", "best", "Max quality"),
+                                    Triple("1080p", "1080", "Full HD"),
+                                    Triple("720p", "720", "HD"),
+                                    Triple("480p", "480", "Small")
+                                )
+                                vidOptions.forEach { (label, value, sub) ->
+                                    val isPrimary = !remembered.audioOnly && remembered.quality.equals(value, true)
+                                    val onClick = {
+                                        launchBackgroundDownload(
+                                            extractedUrl, displayTitle, thumbUrl,
+                                            remembered.copy(
+                                                audioOnly = false,
+                                                thumbnailOnly = false,
+                                                quality = value,
+                                                h264Compatible = whatsappReady,
+                                                skipSponsors = skipAds,
+                                                isPlaylist = includePlaylist
                                             )
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 4.dp),
-                                        modifier = Modifier.weight(1f).height(44.dp)
-                                    ) {
-                                        Text(label, maxLines = 1, softWrap = false)
+                                        )
+                                    }
+                                    if (isPrimary) {
+                                        Button(
+                                            onClick = onClick,
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                            modifier = Modifier.weight(1f).height(54.dp)
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(label, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                                Text(sub, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                            }
+                                        }
+                                    } else {
+                                        FilledTonalButton(
+                                            onClick = onClick,
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                            modifier = Modifier.weight(1f).height(54.dp)
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(label, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                                Text(sub, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                            }
+                                        }
                                     }
                                 }
                             }
 
-                            // Clean Audio Row: Fast M4A (zero re-encode) vs MP3 320k
+                            // AUDIO & THUMBNAIL Section (Simple & Clear)
+                            Text(
+                                "AUDIO & COVER IMAGE",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 FilledTonalButton(
                                     onClick = {
                                         launchBackgroundDownload(
                                             extractedUrl, displayTitle, thumbUrl,
-                                            remembered.copy(audioOnly = true, quality = "m4a", skipSponsors = skipSponsors, isPlaylist = includePlaylist)
+                                            remembered.copy(
+                                                audioOnly = true,
+                                                thumbnailOnly = false,
+                                                quality = "m4a",
+                                                skipSponsors = skipAds,
+                                                isPlaylist = includePlaylist
+                                            )
                                         )
                                     },
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f).height(54.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Fast M4A", maxLines = 1, softWrap = false)
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text("M4A", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                        Text("Fast audio", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    }
                                 }
                                 FilledTonalButton(
                                     onClick = {
                                         launchBackgroundDownload(
                                             extractedUrl, displayTitle, thumbUrl,
-                                            remembered.copy(audioOnly = true, quality = "mp3", skipSponsors = skipSponsors, isPlaylist = includePlaylist)
+                                            remembered.copy(
+                                                audioOnly = true,
+                                                thumbnailOnly = false,
+                                                quality = "mp3",
+                                                skipSponsors = skipAds,
+                                                isPlaylist = includePlaylist
+                                            )
                                         )
                                     },
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.weight(1f).height(44.dp)
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f).height(54.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Audiotrack, null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("MP3 320k", maxLines = 1, softWrap = false)
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text("MP3", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                        Text("Music", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        launchBackgroundDownload(
+                                            extractedUrl, displayTitle, thumbUrl,
+                                            MediaDownloadOptions(
+                                                audioOnly = false,
+                                                thumbnailOnly = true,
+                                                quality = "jpg"
+                                            )
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1.1f).height(54.dp)
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text("Thumbnail", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                        Text("Save image", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
 
-                            // Simple Optional Chips + Full Studio
+                            // Simple Extras Row
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FilterChip(
-                                    selected = h264Safe,
-                                    onClick = { h264Safe = !h264Safe },
-                                    label = { Text("H.264", maxLines = 1, softWrap = false) }
+                                    selected = whatsappReady,
+                                    onClick = { whatsappReady = !whatsappReady },
+                                    label = { Text("WhatsApp Ready", maxLines = 1, softWrap = false) },
+                                    leadingIcon = if (whatsappReady) {
+                                        { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp)) }
+                                    } else null
                                 )
                                 FilterChip(
-                                    selected = skipSponsors,
-                                    onClick = { skipSponsors = !skipSponsors },
+                                    selected = skipAds,
+                                    onClick = { skipAds = !skipAds },
                                     label = { Text("Skip Ads", maxLines = 1, softWrap = false) }
                                 )
                                 if (hasPlaylist) {
                                     FilterChip(
                                         selected = includePlaylist,
                                         onClick = { includePlaylist = !includePlaylist },
-                                        label = { Text("Playlist", maxLines = 1, softWrap = false) }
+                                        label = { Text("Full Playlist", maxLines = 1, softWrap = false) }
                                     )
                                 }
                                 TextButton(
@@ -301,7 +366,7 @@ class QuickShareDownloadActivity : ComponentActivity() {
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp)
                                 ) {
-                                    Text("Full Studio", maxLines = 1, softWrap = false)
+                                    Text("More Options", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -317,7 +382,9 @@ class QuickShareDownloadActivity : ComponentActivity() {
         thumbUrl: String?,
         options: MediaDownloadOptions
     ) {
-        MediaDownloadPrefs.save(this, options)
+        if (!options.thumbnailOnly) {
+            MediaDownloadPrefs.save(this, options)
+        }
         val startAction = {
             MediaDownloadService.start(
                 context = applicationContext,
@@ -330,7 +397,7 @@ class QuickShareDownloadActivity : ComponentActivity() {
             )
             Toast.makeText(
                 applicationContext,
-                "Turbo downloading ${options.shortLabel()}...",
+                "Downloading ${options.shortLabel()}...",
                 Toast.LENGTH_SHORT
             ).show()
             finish()
