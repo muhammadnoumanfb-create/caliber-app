@@ -57,6 +57,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _sharedMediaUrl = MutableStateFlow<String?>(null)
     val sharedMediaUrl: StateFlow<String?> = _sharedMediaUrl.asStateFlow()
 
+    private val _pendingFrameVideoUri = MutableStateFlow<String?>(null)
+    val pendingFrameVideoUri: StateFlow<String?> = _pendingFrameVideoUri.asStateFlow()
+
     fun setTab(tab: AppTab) {
         _activeTab.value = tab
     }
@@ -86,6 +89,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeSharedMediaUrl() {
         _sharedMediaUrl.value = null
+    }
+
+    fun openFrameGrabberWithUri(uriString: String) {
+        _pendingFrameVideoUri.value = uriString
+        openTool("video_frame_grabber")
+    }
+
+    fun consumePendingFrameVideoUri() {
+        _pendingFrameVideoUri.value = null
     }
 
     fun toggleFavorite(toolId: String) {

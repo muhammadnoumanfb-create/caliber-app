@@ -34,6 +34,9 @@ fun ToolDetailScreen(
     onNotifySaved: (String) -> Unit,
     sharedMediaUrl: String? = null,
     onConsumeSharedUrl: () -> Unit = {},
+    initialFrameVideoUri: String? = null,
+    onConsumeFrameVideoUri: () -> Unit = {},
+    onOpenFrameGrabberWithUri: (String) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
 
@@ -143,7 +146,15 @@ fun ToolDetailScreen(
                     .widthIn(max = 720.dp)
                     .align(Alignment.CenterHorizontally)
             ) {
-                RenderToolById(tool.id, saveWithToast, sharedMediaUrl, onConsumeSharedUrl)
+                RenderToolById(
+                    tool.id,
+                    saveWithToast,
+                    sharedMediaUrl,
+                    onConsumeSharedUrl,
+                    initialFrameVideoUri,
+                    onConsumeFrameVideoUri,
+                    onOpenFrameGrabberWithUri
+                )
             }
 
             Spacer(Modifier.height(36.dp))
@@ -157,6 +168,9 @@ private fun RenderToolById(
     onSave: (String, String) -> Unit,
     sharedMediaUrl: String? = null,
     onConsumeSharedUrl: () -> Unit = {},
+    initialFrameVideoUri: String? = null,
+    onConsumeFrameVideoUri: () -> Unit = {},
+    onOpenFrameGrabberWithUri: (String) -> Unit = {},
 ) {
     when (toolId) {
         // Creator Studio
@@ -164,9 +178,9 @@ private fun RenderToolById(
         "photo_text_editor" -> PhotoTextEditorScreen(onSave)
         "vibe_ringtone_studio" -> VibeRingtoneStudioScreen()
         "waveform_audio_lab" -> WaveformAudioLabScreen()
-        "media_link_studio" -> MediaLinkStudioScreen(sharedMediaUrl, onConsumeSharedUrl, onSave)
+        "media_link_studio" -> MediaLinkStudioScreen(sharedMediaUrl, onConsumeSharedUrl, onSave, onOpenFrameGrabber = onOpenFrameGrabberWithUri)
         "video_audio_extractor" -> VideoAudioExtractorScreen()
-        "video_frame_grabber" -> VideoFrameGrabberScreen()
+        "video_frame_grabber" -> VideoFrameGrabberScreen(initialFrameVideoUri, onConsumeFrameVideoUri)
         "looper_beat_pad" -> BeatMakerScreen()
         "voice_memo_studio" -> VoiceMemoStudioScreen()
         "pdf_card_maker" -> PdfStudioScreen()

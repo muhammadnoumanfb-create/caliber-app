@@ -27,7 +27,10 @@ data class MediaDownloadOptions(
     val embedSubs: Boolean = false,
     val skipSponsors: Boolean = false,
     val continuePartial: Boolean = false,
-    val thumbnailOnly: Boolean = false
+    val thumbnailOnly: Boolean = false,
+    val isAccountBatch: Boolean = false,
+    val accountMaxItems: Int = 25,
+    val subtitleLang: String = "en"
 ) {
     val isFastM4a: Boolean get() = audioOnly && quality.equals("m4a", ignoreCase = true)
 
@@ -46,6 +49,7 @@ data class MediaDownloadOptions(
                 }
             )
             if (h264Compatible) append(" · WhatsApp")
+            if (isAccountBatch) append(if (accountMaxItems > 0) " · Account($accountMaxItems)" else " · Account(ALL)")
             if (isPlaylist) append(" · Playlist")
             if (clipStart.isNotBlank() || clipEnd.isNotBlank()) append(" · Clip")
         }
@@ -74,6 +78,10 @@ object MediaDownloadPrefs {
     private const val KEY_LAST_AUTO_UPDATE_MS = "last_auto_update_ms"
     private const val KEY_LAST_AUTO_UPDATE_STATUS = "last_auto_update_status"
     private const val KEY_MAX_CONCURRENT = "max_concurrent_downloads"
+    private const val KEY_SUB_LANG = "subtitle_lang"
+    private const val KEY_STATS_COUNT = "stats_total_count"
+    private const val KEY_STATS_BYTES = "stats_total_bytes"
+    private const val KEY_STATS_PEAK = "stats_peak_speed"
 
     fun load(context: Context): MediaDownloadOptions {
         val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -156,6 +164,54 @@ object MediaDownloadPrefs {
             .edit().putInt(KEY_MAX_CONCURRENT, count.coerceIn(1, 3)).apply()
     }
 
+    fun getSubtitleLang(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SUB_LANG, "en") ?: "en"
+
+    fun setSubtitleLang(context: Context, lang: String) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SUB_LANG, lang.ifBlank { "en" }).apply()
+    }
+
+    fun recordCompletedDownload(context: Context, bytes: Long) {
+        val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        sp.edit()
+            .putInt(KEY_STATS_COUNT, sp.getInt(KEY_STATS_COUNT, 0) + 1)
+            .putLong(KEY_STATS_BYTES, sp.getLong(KEY_STATS_BYTES, 0L) + bytes.coerceAtLeast(0L))
+            .apply()
+    }
+
+    fun getTotalDownloads(context: Context): Int =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_STATS_COUNT, 0)
+
+    fun getTotalBytesSaved(context: Context): Long =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_STATS_BYTES, 0L)
+
+    fun recordPeakSpeed(context: Context, speedLabel: String) {
+        if (speedLabel.isBlank()) return
+        val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val cur = sp.getString(KEY_STATS_PEAK, "") ?: ""
+        if (parseSpeedKbps(speedLabel) > parseSpeedKbps(cur)) {
+            sp.edit().putString(KEY_STATS_PEAK, speedLabel).apply()
+        }
+    }
+
+    fun getPeakSpeed(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_STATS_PEAK, "") ?: ""
+
+    private fun parseSpeedKbps(raw: String): Double {
+        val m = Regex("""([0-9.]+)\s*([KMG])""", RegexOption.IGNORE_CASE).find(raw) ?: return 0.0
+        val v = m.groupValues[1].toDoubleOrNull() ?: return 0.0
+        return when (m.groupValues[2].uppercase()) {
+            "G" -> v * 1_000_000.0
+            "M" -> v * 1_000.0
+            else -> v
+        }
+    }
+
     fun getLastDismissedClip(context: Context): String =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_LAST_DISMISSED_CLIP, "") ?: ""
@@ -196,6 +252,18 @@ fun extractAllUrls(rawText: String): List<String> {
 fun isLikelyPlaylistUrl(url: String): Boolean {
     val lower = url.lowercase()
     return lower.contains("list=") || lower.contains("/playlist")
+}
+
+fun isLikelyAccountUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    return when {
+        (lower.contains("youtube.com/@") || lower.contains("youtube.com/channel/") || lower.contains("youtube.com/c/") || lower.contains("youtube.com/user/")) &&
+            !lower.contains("/watch") && !lower.contains("/shorts/") -> true
+        lower.contains("tiktok.com/@") && !lower.contains("/video/") -> true
+        Regex("""instagram\.com/[A-Za-z0-9._]+/?(\?|$)""").containsMatchIn(lower) &&
+            !lower.contains("/p/") && !lower.contains("/reel/") && !lower.contains("/stories/") -> true
+        else -> false
+    }
 }
 
 fun detectSupportedClipboardUrl(context: Context): String? {

@@ -54,6 +54,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleShareIntent(intent: Intent?) {
+        val openToolId = intent?.getStringExtra("open_tool_id")
+        if (!openToolId.isNullOrBlank()) {
+            vm.openTool(openToolId)
+            return
+        }
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!sharedText.isNullOrBlank()) {

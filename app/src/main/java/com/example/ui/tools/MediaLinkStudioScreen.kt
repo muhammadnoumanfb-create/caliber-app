@@ -34,7 +34,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.notifications.CaliberNotificationHelper
 import com.example.notifications.MediaDownloadService
+import com.example.notifications.ScheduledDownloadReceiver
 import com.example.tools.*
+import java.util.Calendar
 import com.example.ui.components.*
 import com.example.ui.theme.SuccessDark
 import kotlinx.coroutines.Dispatchers
@@ -60,7 +62,8 @@ fun MediaLinkStudioScreen(
     sharedUrl: String?,
     onConsumeSharedUrl: () -> Unit,
     onSave: (String, String) -> Unit,
-    mediaEngine: MediaEngine? = null
+    mediaEngine: MediaEngine? = null,
+    onOpenFrameGrabber: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -124,7 +127,10 @@ fun MediaLinkStudioScreen(
     }
     var h264Compatible by remember { mutableStateOf(initialPrefs.h264Compatible) }
     var isPlaylist by remember { mutableStateOf(false) }
+    var isAccountBatch by remember { mutableStateOf(false) }
+    var accountMaxItems by remember { mutableIntStateOf(25) }
     var embedSubs by remember { mutableStateOf(initialPrefs.embedSubs) }
+    var subtitleLang by remember { mutableStateOf(MediaDownloadPrefs.getSubtitleLang(context)) }
     var skipSponsors by remember { mutableStateOf(initialPrefs.skipSponsors) }
     var showClipSection by remember { mutableStateOf(false) }
     var clipStart by remember { mutableStateOf("") }
@@ -192,7 +198,10 @@ fun MediaLinkStudioScreen(
             clipStart = clipStart.trim(),
             clipEnd = clipEnd.trim(),
             embedSubs = embedSubs,
-            skipSponsors = skipSponsors
+            skipSponsors = skipSponsors,
+            isAccountBatch = isAccountBatch || isLikelyAccountUrl(targetUrl),
+            accountMaxItems = accountMaxItems,
+            subtitleLang = subtitleLang
         )
         MediaDownloadPrefs.save(context, opts)
         val allUrls = extractAllUrls(targetUrl)
@@ -693,11 +702,19 @@ fun MediaLinkStudioScreen(
                 }
             }
 
-            // Advanced Pro Options Row: Playlist, Subtitles, SponsorBlock, Clip/Trim
+            // Advanced Pro Options Row: Account Batch, Playlist, Subtitles, SponsorBlock, Clip/Trim
+            val urlHasAccount = isLikelyAccountUrl(urlInput)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                FilterChip(
+                    selected = isAccountBatch || urlHasAccount,
+                    onClick = { isAccountBatch = !isAccountBatch },
+                    label = { Text(if (urlHasAccount) "Whole Account Detected" else "Whole Account", maxLines = 1, softWrap = false) },
+                    leadingIcon = { Icon(Icons.Rounded.PersonSearch, null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.height(44.dp)
+                )
                 val urlHasPlaylist = isLikelyPlaylistUrl(urlInput)
                 FilterChip(
                     selected = isPlaylist,
@@ -729,6 +746,43 @@ fun MediaLinkStudioScreen(
                     leadingIcon = { Icon(Icons.Rounded.ContentCut, null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.height(44.dp)
                 )
+            }
+
+            if (isAccountBatch || urlHasAccount) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Account limit:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    listOf(10 to "10", 25 to "25", 50 to "50", 0 to "All videos").forEach { (limit, label) ->
+                        FilterChip(
+                            selected = accountMaxItems == limit,
+                            onClick = { accountMaxItems = limit },
+                            label = { Text(label, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+            }
+
+            if (embedSubs && !audioOnly) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Subs:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    listOf("en" to "English", "ur" to "Urdu", "hi" to "Hindi", "ar" to "Arabic", "es" to "Spanish").forEach { (code, label) ->
+                        FilterChip(
+                            selected = subtitleLang == code,
+                            onClick = {
+                                subtitleLang = code
+                                MediaDownloadPrefs.setSubtitleLang(context, code)
+                            },
+                            label = { Text(label, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
             }
 
             if (showClipSection) {
@@ -773,6 +827,77 @@ fun MediaLinkStudioScreen(
                         else -> "Download Video (${quality.label})"
                     }
                 )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val target = preview?.url ?: urlInput.trim()
+                        if (target.isBlank()) {
+                            Toast.makeText(context, "Paste a link first.", Toast.LENGTH_SHORT).show()
+                            return@OutlinedButton
+                        }
+                        val cal = Calendar.getInstance().apply {
+                            set(Calendar.HOUR_OF_DAY, 2)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
+                        }
+                        val opts = MediaDownloadOptions(
+                            audioOnly = audioOnly,
+                            quality = if (audioOnly) (if (fastM4a) "m4a" else "mp3") else quality.value,
+                            h264Compatible = h264Compatible,
+                            isPlaylist = isPlaylist,
+                            isAccountBatch = isAccountBatch || isLikelyAccountUrl(target),
+                            accountMaxItems = accountMaxItems,
+                            embedSubs = embedSubs,
+                            subtitleLang = subtitleLang,
+                            skipSponsors = skipSponsors
+                        )
+                        ScheduledDownloadReceiver.schedule(context, cal.timeInMillis, target, preview?.title ?: "Scheduled Download", opts)
+                        Toast.makeText(context, "Scheduled for 2:00 AM!", Toast.LENGTH_LONG).show()
+                    },
+                    enabled = urlInput.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.weight(1f).height(46.dp)
+                ) {
+                    Icon(Icons.Rounded.Schedule, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Schedule 2AM", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val target = preview?.url ?: urlInput.trim()
+                        if (target.isBlank()) {
+                            Toast.makeText(context, "Paste a link first.", Toast.LENGTH_SHORT).show()
+                            return@OutlinedButton
+                        }
+                        val trigger = System.currentTimeMillis() + 60L * 60L * 1000L
+                        val opts = MediaDownloadOptions(
+                            audioOnly = audioOnly,
+                            quality = if (audioOnly) (if (fastM4a) "m4a" else "mp3") else quality.value,
+                            h264Compatible = h264Compatible,
+                            isPlaylist = isPlaylist,
+                            isAccountBatch = isAccountBatch || isLikelyAccountUrl(target),
+                            accountMaxItems = accountMaxItems,
+                            embedSubs = embedSubs,
+                            subtitleLang = subtitleLang,
+                            skipSponsors = skipSponsors
+                        )
+                        ScheduledDownloadReceiver.schedule(context, trigger, target, preview?.title ?: "Scheduled Download", opts)
+                        Toast.makeText(context, "Scheduled in 1 hour!", Toast.LENGTH_LONG).show()
+                    },
+                    enabled = urlInput.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.weight(1f).height(46.dp)
+                ) {
+                    Icon(Icons.Rounded.Timer, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("In 1 Hour", maxLines = 1, softWrap = false)
+                }
             }
 
             OutlinedButton(
@@ -849,7 +974,7 @@ fun MediaLinkStudioScreen(
                 }
             }
         } else if (activeTab == MediaStudioTab.DOWNLOADS) {
-            DownloadsHistorySection()
+            DownloadsHistorySection(onOpenFrameGrabber = onOpenFrameGrabber)
         } else {
             // === TAB 3: FREE PUBLIC-DOMAIN VIDEO & AUDIO ARCHIVE (INTERNET ARCHIVE) ===
             if (statusMsg != null && !isDownloading) {

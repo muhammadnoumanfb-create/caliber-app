@@ -98,11 +98,21 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             require(targetUrl.isNotBlank()) { "Paste or share a valid link first." }
 
             val jobDir = tempJobDir(appContext, jobKey).apply { mkdirs() }
+            val folderName = MediaDownloadPrefs.getCustomFolder(appContext)
+
+            // Instant (<1s) YouTube thumbnail download over HTTP (skips Python/yt-dlp startup!)
+            if (options.thumbnailOnly) {
+                tryInstantYouTubeThumbnail(appContext, targetUrl, folderName, onProgress)?.let { instant ->
+                    shouldCleanTemp = true
+                    return@runCatching instant
+                }
+            }
+
             val strategies = buildClientStrategies(targetUrl, appContext)
             val hasClip = options.clipStart.isNotBlank() || options.clipEnd.isNotBlank()
-            val canUseAria = aria2cReady && !hasClip && !options.isPlaylist
+            val isBatch = options.isPlaylist || options.isAccountBatch
+            val canUseAria = aria2cReady && !hasClip && !isBatch && !options.thumbnailOnly
             val template = MediaDownloadPrefs.getFileNameTemplate(appContext)
-            val folderName = MediaDownloadPrefs.getCustomFolder(appContext)
             var lastFailure: Throwable? = null
             var currentItemIndex = 0
             var totalItems = 0
@@ -182,7 +192,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                             options.audioOnly -> "mp3"
                             else -> "mp4"
                         },
-                        isPlaylist = options.isPlaylist,
+                        isPlaylist = isBatch,
                         thumbnailOnly = options.thumbnailOnly
                     )
                     if (mediaFiles.isEmpty()) {
@@ -199,7 +209,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                     var lastPublished: PublishedMedia? = null
                     var totalBytes = 0L
                     for (file in mediaFiles) {
-                        val subFolder = if (options.isPlaylist && file.parentFile != jobDir) {
+                        val subFolder = if (isBatch && file.parentFile != jobDir) {
                             file.parentFile?.name?.replace(Regex("[\\\\/:*?\"<>|]"), "_")?.take(40)
                         } else null
                         val pub = publishToPublicDownloads(appContext, file, options.audioOnly, folderName, subFolder)
@@ -322,18 +332,22 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         namePattern: String,
         cookiesFile: File?
     ): YoutubeDLRequest = YoutubeDLRequest(targetUrl).apply {
-        val template = if (options.isPlaylist) {
-            "%(playlist_title).40s/%(playlist_index)02d - $namePattern"
-        } else {
-            namePattern
+        val isBatch = options.isPlaylist || options.isAccountBatch
+        val template = when {
+            options.isAccountBatch -> "%(uploader).35s/%(upload_date)s - %(title).55s.%(ext)s"
+            options.isPlaylist -> "%(playlist_title).40s/%(playlist_index)02d - $namePattern"
+            else -> namePattern
         }
         addOption("-o", File(outputDir, template).absolutePath)
         addOption("--no-mtime")
         addOption("--no-warnings")
         addOption("--continue")
-        if (options.isPlaylist) {
+        if (isBatch) {
             addOption("--yes-playlist")
             addOption("--ignore-errors")
+            if (options.isAccountBatch && options.accountMaxItems > 0) {
+                addOption("--playlist-end", options.accountMaxItems.toString())
+            }
         } else {
             addOption("--no-playlist")
         }
@@ -407,9 +421,10 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             addOption("--merge-output-format", "mp4")
 
             if (options.embedSubs) {
+                val subLang = options.subtitleLang.ifBlank { MediaDownloadPrefs.getSubtitleLang(appContext) }
                 addOption("--write-subs")
                 addOption("--write-auto-subs")
-                addOption("--sub-lang", "en")
+                addOption("--sub-lang", subLang)
                 addOption("--embed-subs")
             }
         }
@@ -527,6 +542,51 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         }
     }
 
+    private fun tryInstantYouTubeThumbnail(
+        context: Context,
+        targetUrl: String,
+        folderName: String,
+        onProgress: (Float, String) -> Unit
+    ): PublishedMedia? {
+        val inspected = MediaLinkEngine.inspectLink(targetUrl).getOrNull() ?: return null
+        if (inspected.platform != MediaPlatform.YOUTUBE) return null
+        val vid = inspected.videoId ?: return null
+        onProgress(0.2f, "Fetching HD thumbnail...")
+        val candidates = listOf(
+            "https://img.youtube.com/vi/$vid/maxresdefault.jpg",
+            "https://img.youtube.com/vi/$vid/sddefault.jpg",
+            "https://img.youtube.com/vi/$vid/hqdefault.jpg"
+        )
+        for (url in candidates) {
+            val res = runCatching {
+                val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    instanceFollowRedirects = true
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val bytes = conn.inputStream.readBytes()
+                    if (bytes.size < 4096) return@runCatching null
+                    val tmp = File(context.cacheDir, "thumb_${vid}_${System.currentTimeMillis()}.jpg")
+                    tmp.writeBytes(bytes)
+                    try {
+                        publishToPublicDownloads(context, tmp, audioOnly = false, folderName = folderName, subFolder = null)
+                    } finally {
+                        runCatching { tmp.delete() }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (res != null) {
+                onProgress(1f, "Saved ${res.file.name}")
+                return res
+            }
+        }
+        return null
+    }
+
     private fun guessMime(ext: String, audioOnly: Boolean): String = when (ext.lowercase()) {
         "mp3" -> "audio/mpeg"
         "m4a" -> "audio/mp4"
@@ -593,6 +653,25 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
 
         fun deleteTempJobDir(appContext: Context, jobKey: String) {
             runCatching { tempJobDir(appContext, jobKey).deleteRecursively() }
+        }
+
+        fun tempCacheSizeBytes(appContext: Context): Long {
+            val base = File(
+                appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.filesDir,
+                "CaliberTemp"
+            )
+            if (!base.exists()) return 0L
+            return base.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+
+        fun cleanTempCache(appContext: Context): Long {
+            val freed = tempCacheSizeBytes(appContext)
+            val base = File(
+                appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.filesDir,
+                "CaliberTemp"
+            )
+            runCatching { base.deleteRecursively() }
+            return freed
         }
 
         private fun ensureInitialized(appContext: Context) {

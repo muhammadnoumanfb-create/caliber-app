@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -85,16 +87,33 @@ class MediaDownloadService : Service() {
     private val cancelFlags = ConcurrentHashMap<Long, Boolean>()
     private val notifSlots = ConcurrentHashMap<Long, Int>()
     private val thumbCache = ConcurrentHashMap<String, Bitmap>()
+    private val pendingNetworkRetryIds = ConcurrentLinkedQueue<Long>()
     private val db by lazy { AppDatabase.getInstance(applicationContext) }
     private val downloadDao by lazy { db.downloadDao() }
 
     private var foregroundStarted = false
+    private var networkCallbackRegistered = false
+    private val speedExtractRegex = Regex("""([0-9.]+\s*[KMGTP]?i?B/s)""", RegexOption.IGNORE_CASE)
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            while (true) {
+                val id = pendingNetworkRetryIds.poll() ?: break
+                resume(applicationContext, id)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         CaliberNotificationHelper.ensureChannel(this)
         if (MediaEngineProvider.overrideFactory == null) {
             MediaEngineProvider.overrideFactory = { ctx -> YoutubeDlMediaEngine(ctx) }
+        }
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
         }
     }
 
@@ -174,7 +193,10 @@ class MediaDownloadService : Service() {
                     embedSubs = intent.getBooleanExtra(EXTRA_EMBED_SUBS, false),
                     skipSponsors = intent.getBooleanExtra(EXTRA_SKIP_SPONSORS, false),
                     continuePartial = intent.getBooleanExtra(EXTRA_CONTINUE, false),
-                    thumbnailOnly = intent.getBooleanExtra(EXTRA_THUMB_ONLY, false)
+                    thumbnailOnly = intent.getBooleanExtra(EXTRA_THUMB_ONLY, false),
+                    isAccountBatch = intent.getBooleanExtra(EXTRA_ACCOUNT_BATCH, false),
+                    accountMaxItems = intent.getIntExtra(EXTRA_ACCOUNT_MAX, 25),
+                    subtitleLang = intent.getStringExtra(EXTRA_SUB_LANG) ?: MediaDownloadPrefs.getSubtitleLang(applicationContext)
                 )
                 val jobKey = stableJobKey(url, opts)
                 ensureForeground(title, "Starting download...")
@@ -278,6 +300,9 @@ class MediaDownloadService : Service() {
         val onProgress: (Float, String) -> Unit = { frac, status ->
             val clamped = frac.coerceIn(0f, 1f)
             val pct = (clamped * 100f).toInt().coerceIn(0, 100)
+            speedExtractRegex.find(status)?.groupValues?.getOrNull(1)?.let { spd ->
+                MediaDownloadPrefs.recordPeakSpeed(applicationContext, spd)
+            }
             runningProgress[job.recordId] = ActiveJobProgress(job.recordId, job.title, clamped, status)
             publishAggregateState()
 
@@ -337,6 +362,7 @@ class MediaDownloadService : Service() {
                 val sizeLabel = if (media.sizeBytes > 0L) " (${MediaLinkEngine.formatBytes(media.sizeBytes)})" else ""
                 val displayName = if (media.itemCount > 1) "${media.itemCount} items saved" else media.file.name
                 val doneMsg = "Saved $displayName$sizeLabel to ${media.folderLabel}!"
+                MediaDownloadPrefs.recordCompletedDownload(applicationContext, media.sizeBytes)
                 downloadDao.markFinished(
                     id = job.recordId,
                     title = if ((job.title == "Caliber Download" || job.title.endsWith("Media")) && media.itemCount == 1) media.file.nameWithoutExtension else job.title,
@@ -368,26 +394,38 @@ class MediaDownloadService : Service() {
             },
             onFailure = { err ->
                 val msg = err.localizedMessage ?: "Download failed."
+                val lower = msg.lowercase()
+                val isNetDrop = lower.contains("unable to resolve") ||
+                    lower.contains("timed out") ||
+                    lower.contains("connection reset") ||
+                    lower.contains("network is unreachable") ||
+                    lower.contains("temporary failure")
                 val p = runningProgress[job.recordId]?.progress ?: 0f
-                downloadDao.markFinished(
-                    id = job.recordId,
-                    title = job.title,
-                    fileName = null,
-                    uri = null,
-                    sizeBytes = 0L,
-                    status = "FAILED",
-                    progress = p,
-                    errorMessage = msg,
-                    completedAt = System.currentTimeMillis()
-                )
-                _state.value = _state.value.copy(statusText = msg, isError = true)
-                showResultNotification(
-                    title = "Download failed: ${job.title}",
-                    body = msg,
-                    thumbBitmap = thumbBitmap,
-                    contentUri = null,
-                    mimeType = null
-                )
+                if (isNetDrop) {
+                    pendingNetworkRetryIds.add(job.recordId)
+                    downloadDao.updateProgress(job.recordId, "PAUSED", p, "Waiting for network to auto-resume...")
+                    _state.value = _state.value.copy(statusText = "Network dropped — will auto-resume when back online.", isError = false)
+                } else {
+                    downloadDao.markFinished(
+                        id = job.recordId,
+                        title = job.title,
+                        fileName = null,
+                        uri = null,
+                        sizeBytes = 0L,
+                        status = "FAILED",
+                        progress = p,
+                        errorMessage = msg,
+                        completedAt = System.currentTimeMillis()
+                    )
+                    _state.value = _state.value.copy(statusText = msg, isError = true)
+                    showResultNotification(
+                        title = "Download failed: ${job.title}",
+                        body = msg,
+                        thumbBitmap = thumbBitmap,
+                        contentUri = null,
+                        mimeType = null
+                    )
+                }
             }
         )
     }
@@ -616,6 +654,12 @@ class MediaDownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (networkCallbackRegistered) {
+            runCatching {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(networkCallback)
+            }
+        }
         runningJobs.values.forEach { it.cancel() }
         serviceScope.cancel()
         super.onDestroy()
@@ -641,6 +685,9 @@ class MediaDownloadService : Service() {
         private const val EXTRA_SKIP_SPONSORS = "extra_skip_sponsors"
         private const val EXTRA_CONTINUE = "extra_continue"
         private const val EXTRA_THUMB_ONLY = "extra_thumb_only"
+        private const val EXTRA_ACCOUNT_BATCH = "extra_account_batch"
+        private const val EXTRA_ACCOUNT_MAX = "extra_account_max"
+        private const val EXTRA_SUB_LANG = "extra_sub_lang"
 
         private const val SUMMARY_NOTIF_ID = 8400
         private const val SLOT_NOTIF_BASE = 8410
@@ -673,6 +720,9 @@ class MediaDownloadService : Service() {
                 putExtra(EXTRA_SKIP_SPONSORS, options.skipSponsors)
                 putExtra(EXTRA_CONTINUE, options.continuePartial)
                 putExtra(EXTRA_THUMB_ONLY, options.thumbnailOnly)
+                putExtra(EXTRA_ACCOUNT_BATCH, options.isAccountBatch)
+                putExtra(EXTRA_ACCOUNT_MAX, options.accountMaxItems)
+                putExtra(EXTRA_SUB_LANG, options.subtitleLang)
             }
             ContextCompat.startForegroundService(context.applicationContext, intent)
         }

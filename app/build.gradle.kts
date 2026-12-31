@@ -58,6 +58,10 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      val ciKeystore = file("${rootDir}/debug.keystore")
+      if (ciKeystore.exists() && ciKeystore.length() > 0L) {
+        signingConfig = signingConfigs.getByName("debugConfig")
+      }
     }
   }
   compileOptions {

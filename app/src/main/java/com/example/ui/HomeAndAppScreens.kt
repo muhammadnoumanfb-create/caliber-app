@@ -3,12 +3,15 @@ package com.example.ui
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.notifications.MediaDownloadService
 import com.example.tools.AppUpdateInfo
+import com.example.tools.CaliberBackupHelper
 import com.example.tools.FileNameTemplate
 import com.example.tools.MediaDownloadOptions
 import com.example.tools.MediaDownloadPrefs
@@ -89,6 +92,7 @@ fun ITToolsApp(viewModel: MainViewModel) {
         val tilt3dEnabled by viewModel.tilt3dEnabled.collectAsStateWithLifecycle()
         val compactGrid by viewModel.compactGrid.collectAsStateWithLifecycle()
         val sharedMediaUrl by viewModel.sharedMediaUrl.collectAsStateWithLifecycle()
+        val pendingFrameUri by viewModel.pendingFrameVideoUri.collectAsStateWithLifecycle()
 
         val snackbarHostState = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
@@ -122,7 +126,10 @@ fun ITToolsApp(viewModel: MainViewModel) {
                             scope.launch { snackbarHostState.showSnackbar("Saved \"$title\" to offline Vault") }
                         },
                         sharedMediaUrl = sharedMediaUrl,
-                        onConsumeSharedUrl = viewModel::consumeSharedMediaUrl
+                        onConsumeSharedUrl = viewModel::consumeSharedMediaUrl,
+                        initialFrameVideoUri = pendingFrameUri,
+                        onConsumeFrameVideoUri = viewModel::consumePendingFrameVideoUri,
+                        onOpenFrameGrabberWithUri = viewModel::openFrameGrabberWithUri
                     )
                 } else {
                     viewModel.closeTool()
@@ -1179,6 +1186,68 @@ private fun SettingsTabContent(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Offline Data", style = MaterialTheme.typography.titleMedium)
+                    val backupExportLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.CreateDocument("application/json")
+                    ) { uri ->
+                        if (uri != null) {
+                            scope.launch {
+                                val res = CaliberBackupHelper.exportBackupJson(context)
+                                res.fold(
+                                    onSuccess = { json ->
+                                        runCatching {
+                                            context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
+                                        }
+                                        Toast.makeText(context, "Backup exported!", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onFailure = { Toast.makeText(context, it.localizedMessage ?: "Export failed.", Toast.LENGTH_LONG).show() }
+                                )
+                            }
+                        }
+                    }
+                    val backupImportLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri != null) {
+                            scope.launch {
+                                val text = runCatching {
+                                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                                }.getOrNull()
+                                if (text.isNullOrBlank()) {
+                                    Toast.makeText(context, "Could not read backup file.", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val res = CaliberBackupHelper.importBackupJson(context, text)
+                                    Toast.makeText(
+                                        context,
+                                        res.getOrElse { it.localizedMessage ?: "Import failed." },
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { backupExportLauncher.launch("caliber_backup.json") },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Upload, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Backup JSON", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = { backupImportLauncher.launch(arrayOf("application/json", "*/*")) },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Restore JSON", maxLines = 1, softWrap = false)
+                        }
+                    }
                     OutlinedButton(onClick = onClearRecents, modifier = Modifier.fillMaxWidth()) {
                         Text("Clear Recent Tools History")
                     }
