@@ -45,7 +45,7 @@ class CaliberEngineTest {
     fun `app name and tool catalog integrity`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Caliber", context.getString(R.string.app_name))
-        assertEquals(91, ToolCatalog.allTools.size)
+        assertEquals(84, ToolCatalog.allTools.size)
         assertEquals(13, ToolCategory.entries.size)
         assertEquals(
             ToolCatalog.allTools.size,

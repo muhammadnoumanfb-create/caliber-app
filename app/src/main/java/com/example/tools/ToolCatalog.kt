@@ -153,6 +153,42 @@ object ToolCatalog {
             isFeatured = true
         ),
         ToolDefinition(
+            id = "auto_captions_studio",
+            name = "Auto Captions Studio",
+            description = "Multi-language Mic/SRT captions with 12 CapCut-style presets burned into MP4 + Urdu/Arabic RTL!",
+            category = ToolCategory.CREATOR,
+            icon = Icons.Rounded.ClosedCaption,
+            keywords = listOf("captions", "subtitles", "capcut", "auto", "urdu", "hindi", "arabic", "hormozi", "srt", "reels"),
+            isFeatured = true
+        ),
+        ToolDefinition(
+            id = "document_scanner",
+            name = "Document Scanner",
+            description = "Turn photos of notes, receipts or IDs into crisp Magic B&W or Color multi-page A4 PDFs.",
+            category = ToolCategory.CREATOR,
+            icon = Icons.Rounded.DocumentScanner,
+            keywords = listOf("scan", "scanner", "pdf", "document", "receipt", "id", "magic bw", "notes", "camscanner"),
+            isFeatured = true
+        ),
+        ToolDefinition(
+            id = "photo_privacy_blur",
+            name = "Photo Privacy Blur",
+            description = "Drag boxes to pixelate or blackout faces, phone numbers & addresses before sharing.",
+            category = ToolCategory.PRIVACY,
+            icon = Icons.Rounded.BlurOn,
+            keywords = listOf("blur", "pixelate", "censor", "privacy", "face", "hide", "redact", "screenshot"),
+            isFeatured = true
+        ),
+        ToolDefinition(
+            id = "clip_joiner_watermark",
+            name = "Clip Joiner & Watermark",
+            description = "Merge 2–6 videos into one MP4 or stamp custom text/handle watermarks (supports Emoji & RTL).",
+            category = ToolCategory.CREATOR,
+            icon = Icons.Rounded.BrandingWatermark,
+            keywords = listOf("join", "merge", "combine", "watermark", "handle", "logo", "clips", "video", "stitch"),
+            isFeatured = true
+        ),
+        ToolDefinition(
             id = "looper_beat_pad",
             name = "Beat & Lo-Fi Maker",
             description = "Generate Lo-Fi, Trap 808, Synthwave, Phonk, Afrobeat & Ambient loops with WAV download.",
@@ -426,14 +462,6 @@ object ToolCatalog {
             keywords = listOf("aes", "gcm", "cipher", "decrypt", "encrypt", "crypto")
         ),
         ToolDefinition(
-            id = "rsa_key_pair",
-            name = "RSA Key Pair",
-            description = "Generate 1024, 2048, or 4096-bit PEM public & private RSA keys offline.",
-            category = ToolCategory.CRYPTO,
-            icon = Icons.Rounded.VpnKey,
-            keywords = listOf("rsa", "pem", "ssh", "public key", "private key", "asymmetric")
-        ),
-        ToolDefinition(
             id = "password_strength",
             name = "Password Analyser",
             description = "Measure entropy bits, crack time estimates, and weakness warnings.",
@@ -502,16 +530,7 @@ object ToolCatalog {
             keywords = listOf("yaml", "toml", "csv", "xml", "json", "interchange"),
             isFeatured = true
         ),
-        ToolDefinition(
-            id = "list_converter",
-            name = "List Converter",
-            description = "Sort, deduplicate, trim, reverse, quote, wrap, and change delimiters.",
-            category = ToolCategory.CONVERTER,
-            icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
-            keywords = listOf("csv", "dedupe", "sort", "lines", "delimiter", "array")
-        ),
-
-        // === WEB (10) ===
+        // === WEB ===
         ToolDefinition(
             id = "url_encoder",
             name = "URL Encoder / Decoder",
@@ -544,22 +563,6 @@ object ToolCatalog {
             category = ToolCategory.WEB,
             icon = Icons.Rounded.PhonelinkLock,
             keywords = listOf("totp", "2fa", "mfa", "authenticator", "otp", "base32")
-        ),
-        ToolDefinition(
-            id = "http_status_codes",
-            name = "HTTP Status Codes",
-            description = "Searchable 1xx–5xx HTTP response code reference with meanings.",
-            category = ToolCategory.WEB,
-            icon = Icons.Rounded.Http,
-            keywords = listOf("404", "500", "200", "301", "rest", "api", "status")
-        ),
-        ToolDefinition(
-            id = "meta_tag_generator",
-            name = "Meta Tag Generator",
-            description = "Build SEO, Open Graph, and Twitter Card HTML meta tags live.",
-            category = ToolCategory.WEB,
-            icon = Icons.Rounded.Share,
-            keywords = listOf("seo", "open graph", "og", "twitter", "html", "social")
         ),
 
         // === IMAGES & CODES (4) ===
@@ -600,22 +603,6 @@ object ToolCatalog {
             isFeatured = true
         ),
         ToolDefinition(
-            id = "json_diff",
-            name = "JSON Diff",
-            description = "Structural deep diff comparing added, removed, and modified keys.",
-            category = ToolCategory.DEVELOPMENT,
-            icon = Icons.Rounded.Difference,
-            keywords = listOf("json", "compare", "diff", "patch", "delta")
-        ),
-        ToolDefinition(
-            id = "sql_formatter",
-            name = "SQL Formatter",
-            description = "Prettify, uppercase keywords, indent, or minify SQL queries offline.",
-            category = ToolCategory.DEVELOPMENT,
-            icon = Icons.Rounded.TableChart,
-            keywords = listOf("sql", "postgres", "mysql", "sqlite", "query", "format")
-        ),
-        ToolDefinition(
             id = "crontab_generator",
             name = "Crontab Generator",
             description = "Parse cron schedules into English and preview next 5 execution times.",
@@ -631,14 +618,6 @@ object ToolCatalog {
             category = ToolCategory.DEVELOPMENT,
             icon = Icons.Rounded.FindInPage,
             keywords = listOf("regex", "regexp", "match", "group", "pattern")
-        ),
-        ToolDefinition(
-            id = "chmod_calculator",
-            name = "Chmod Calculator",
-            description = "Visual Unix permission matrix producing octal, symbolic & CLI commands.",
-            category = ToolCategory.DEVELOPMENT,
-            icon = Icons.Rounded.Terminal,
-            keywords = listOf("chmod", "755", "644", "unix", "linux", "permissions")
         ),
         ToolDefinition(
             id = "git_cheatsheet",
@@ -658,14 +637,6 @@ object ToolCatalog {
             icon = Icons.Rounded.Router,
             keywords = listOf("cidr", "ip", "subnet", "mask", "netmask", "broadcast"),
             isFeatured = true
-        ),
-        ToolDefinition(
-            id = "ipv4_address_converter",
-            name = "IPv4 Converter",
-            description = "Convert dotted IPv4 between decimal, hex, binary & IPv6-mapped form.",
-            category = ToolCategory.NETWORK,
-            icon = Icons.Rounded.Lan,
-            keywords = listOf("ip", "binary", "hex", "ipv6", "int32")
         ),
 
         // === MATH (4) ===
@@ -737,16 +708,8 @@ object ToolCatalog {
             icon = Icons.AutoMirrored.Rounded.CompareArrows,
             keywords = listOf("diff", "compare", "patch", "lines", "changes")
         ),
-        ToolDefinition(
-            id = "slug_generator",
-            name = "Slug & Numeronym",
-            description = "Generate URL-safe slugs and i18n-style numeronyms from any phrase.",
-            category = ToolCategory.TEXT,
-            icon = Icons.Rounded.ShortText,
-            keywords = listOf("slug", "url", "kebab", "i18n", "a11y", "numeronym")
-        ),
 
-        // === DATA (4) ===
+        // === DATA ===
         ToolDefinition(
             id = "random_address_gen",
             name = "Address Generator",
@@ -755,22 +718,6 @@ object ToolCatalog {
             icon = Icons.Rounded.LocationOn,
             keywords = listOf("address", "country", "zip", "postal", "fake", "test", "form", "placeholder", "random"),
             isFeatured = true
-        ),
-        ToolDefinition(
-            id = "phone_parser",
-            name = "Phone Parser",
-            description = "Parse country codes and format E.164, international & RFC 3966 numbers.",
-            category = ToolCategory.DATA,
-            icon = Icons.Rounded.Call,
-            keywords = listOf("phone", "e164", "country", "tel", "format")
-        ),
-        ToolDefinition(
-            id = "iban_validator",
-            name = "IBAN Validator",
-            description = "ISO 13616 MOD-97 IBAN checksum validation, formatting & breakdown.",
-            category = ToolCategory.DATA,
-            icon = Icons.Rounded.AccountBalance,
-            keywords = listOf("iban", "bank", "mod97", "swift", "validate")
         ),
 
         // === EVERYDAY & FUN (8) ===

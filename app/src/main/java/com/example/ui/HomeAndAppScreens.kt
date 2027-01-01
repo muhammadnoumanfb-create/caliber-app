@@ -68,6 +68,7 @@ import com.example.tools.ToolCategory
 import com.example.tools.ToolDefinition
 import com.example.tools.YoutubeDlMediaEngine
 import com.example.ui.components.*
+import com.example.ui.theme.AccentTheme
 import com.example.ui.theme.ITToolsTheme
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlinx.coroutines.launch
@@ -75,6 +76,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun ITToolsApp(viewModel: MainViewModel) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val accentThemeName by viewModel.accentTheme.collectAsStateWithLifecycle()
+    val accentTheme = runCatching { AccentTheme.valueOf(accentThemeName) }.getOrDefault(AccentTheme.TERRACOTTA)
     val systemDark = isSystemInDarkTheme()
     val darkTheme = when (themeMode) {
         ThemeMode.SYSTEM -> systemDark
@@ -82,7 +85,41 @@ fun ITToolsApp(viewModel: MainViewModel) {
         ThemeMode.LIGHT -> false
     }
 
-    ITToolsTheme(darkTheme = darkTheme, pureOled = themeMode == ThemeMode.OLED) {
+    ITToolsTheme(darkTheme = darkTheme, pureOled = themeMode == ThemeMode.OLED, accentTheme = accentTheme) {
+        val ctx = LocalContext.current
+        var showWhatsNew by remember {
+            val sp = ctx.getSharedPreferences("caliber_whats_new_prefs", android.content.Context.MODE_PRIVATE)
+            mutableStateOf(sp.getInt("last_seen_vc", 0) < BuildConfig.VERSION_CODE)
+        }
+        if (showWhatsNew) {
+            AlertDialog(
+                onDismissRequest = {
+                    ctx.getSharedPreferences("caliber_whats_new_prefs", android.content.Context.MODE_PRIVATE)
+                        .edit().putInt("last_seen_vc", BuildConfig.VERSION_CODE).apply()
+                    showWhatsNew = false
+                },
+                title = { Text("What's New in Caliber v${BuildConfig.VERSION_NAME}") },
+                text = {
+                    Text(
+                        "• Auto Captions Studio — 12 CapCut styles, Mic Dictate (EN/UR/HI/AR/ES/FR/TR), .SRT import & RTL MP4 burn-in!\n" +
+                            "• Document Scanner — Magic B&W / Color multi-page A4 PDF\n" +
+                            "• Photo Privacy Blur — pixelate/blackout faces & numbers\n" +
+                            "• Clip Joiner & Watermark — merge 2–6 videos or stamp handles\n" +
+                            "• Custom Accent Themes in Settings (Orange, Emerald, Cobalt, Rose, Amber)\n" +
+                            "• Trimmed 11 more unused desktop tools → 84 razor-sharp tools!"
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            ctx.getSharedPreferences("caliber_whats_new_prefs", android.content.Context.MODE_PRIVATE)
+                                .edit().putInt("last_seen_vc", BuildConfig.VERSION_CODE).apply()
+                            showWhatsNew = false
+                        }
+                    ) { Text("Awesome!") }
+                }
+            )
+        }
         val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
         val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
         val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
@@ -149,12 +186,14 @@ fun ITToolsApp(viewModel: MainViewModel) {
                     tilt3dEnabled = tilt3dEnabled,
                     compactGrid = compactGrid,
                     themeMode = themeMode,
+                    accentTheme = accentTheme,
                     onOpenTool = viewModel::openTool,
                     onToggleFavorite = viewModel::toggleFavorite,
                     onDeleteSnippet = viewModel::deleteSnippet,
                     onClearRecents = viewModel::clearRecents,
                     onClearSnippets = viewModel::clearSnippets,
                     onSetThemeMode = viewModel::setThemeMode,
+                    onSetAccentTheme = { viewModel.setAccentTheme(it.name) },
                     onSetTilt3d = viewModel::setTilt3dEnabled,
                     onSetCompactGrid = viewModel::setCompactGrid,
                 )
@@ -179,12 +218,14 @@ private fun MainShellScreen(
     tilt3dEnabled: Boolean,
     compactGrid: Boolean,
     themeMode: ThemeMode,
+    accentTheme: AccentTheme = AccentTheme.TERRACOTTA,
     onOpenTool: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onDeleteSnippet: (Long) -> Unit,
     onClearRecents: () -> Unit,
     onClearSnippets: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAccentTheme: (AccentTheme) -> Unit = {},
     onSetTilt3d: (Boolean) -> Unit,
     onSetCompactGrid: (Boolean) -> Unit,
 ) {
@@ -231,12 +272,14 @@ private fun MainShellScreen(
                         tilt3dEnabled = tilt3dEnabled,
                         compactGrid = compactGrid,
                         themeMode = themeMode,
+                        accentTheme = accentTheme,
                         onOpenTool = onOpenTool,
                         onToggleFavorite = onToggleFavorite,
                         onDeleteSnippet = onDeleteSnippet,
                         onClearRecents = onClearRecents,
                         onClearSnippets = onClearSnippets,
                         onSetThemeMode = onSetThemeMode,
+                        onSetAccentTheme = onSetAccentTheme,
                         onSetTilt3d = onSetTilt3d,
                         onSetCompactGrid = onSetCompactGrid,
                     )
@@ -282,12 +325,14 @@ private fun MainShellScreen(
                     tilt3dEnabled = tilt3dEnabled,
                     compactGrid = compactGrid,
                     themeMode = themeMode,
+                    accentTheme = accentTheme,
                     onOpenTool = onOpenTool,
                     onToggleFavorite = onToggleFavorite,
                     onDeleteSnippet = onDeleteSnippet,
                     onClearRecents = onClearRecents,
                     onClearSnippets = onClearSnippets,
                     onSetThemeMode = onSetThemeMode,
+                    onSetAccentTheme = onSetAccentTheme,
                     onSetTilt3d = onSetTilt3d,
                     onSetCompactGrid = onSetCompactGrid,
                 )
@@ -311,12 +356,14 @@ private fun TabBody(
     tilt3dEnabled: Boolean,
     compactGrid: Boolean,
     themeMode: ThemeMode,
+    accentTheme: AccentTheme = AccentTheme.TERRACOTTA,
     onOpenTool: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onDeleteSnippet: (Long) -> Unit,
     onClearRecents: () -> Unit,
     onClearSnippets: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAccentTheme: (AccentTheme) -> Unit = {},
     onSetTilt3d: (Boolean) -> Unit,
     onSetCompactGrid: (Boolean) -> Unit,
 ) {
@@ -355,9 +402,11 @@ private fun TabBody(
             )
             AppTab.SETTINGS -> SettingsTabContent(
                 themeMode = themeMode,
+                accentTheme = accentTheme,
                 tilt3dEnabled = tilt3dEnabled,
                 compactGrid = compactGrid,
                 onSetThemeMode = onSetThemeMode,
+                onSetAccentTheme = onSetAccentTheme,
                 onSetTilt3d = onSetTilt3d,
                 onSetCompactGrid = onSetCompactGrid,
                 onClearRecents = onClearRecents,
@@ -1106,9 +1155,11 @@ private fun VaultTabContent(
 @Composable
 private fun SettingsTabContent(
     themeMode: ThemeMode,
+    accentTheme: AccentTheme = AccentTheme.TERRACOTTA,
     tilt3dEnabled: Boolean,
     compactGrid: Boolean,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAccentTheme: (AccentTheme) -> Unit = {},
     onSetTilt3d: (Boolean) -> Unit,
     onSetCompactGrid: (Boolean) -> Unit,
     onClearRecents: () -> Unit,
@@ -1160,6 +1211,19 @@ private fun SettingsTabContent(
                             onSetThemeMode(listOf(ThemeMode.LIGHT, ThemeMode.DARK, ThemeMode.OLED, ThemeMode.SYSTEM)[idx])
                         }
                     )
+                    Text("Accent Color", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AccentTheme.entries.forEach { acc ->
+                            FilterChip(
+                                selected = accentTheme == acc,
+                                onClick = { onSetAccentTheme(acc) },
+                                label = { Text(acc.label, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(modifier = Modifier.weight(1f)) {

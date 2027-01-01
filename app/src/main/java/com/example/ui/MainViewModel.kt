@@ -36,6 +36,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val themeMode: StateFlow<ThemeMode> = prefs.themeMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ThemeMode.LIGHT)
 
+    val accentTheme: StateFlow<String> = prefs.accentTheme
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "TERRACOTTA")
+
     val tilt3dEnabled: StateFlow<Boolean> = prefs.tilt3dEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
@@ -123,6 +126,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { prefs.setThemeMode(mode) }
+    }
+
+    fun setAccentTheme(name: String) {
+        viewModelScope.launch { prefs.setAccentTheme(name) }
     }
 
     fun setTilt3dEnabled(enabled: Boolean) {

@@ -90,16 +90,32 @@ val AppShapes = Shapes(
     extraLarge = RoundedCornerShape(18.dp),
 )
 
+enum class AccentTheme(val label: String, val lightPrimary: Color, val darkPrimary: Color, val lightContainer: Color, val darkContainer: Color) {
+    TERRACOTTA("Orange", SignalOrangeLight, SignalOrangeDark, SignalOrangeContainerLight, SignalOrangeContainerDark),
+    EMERALD("Emerald", Color(0xFF047857), Color(0xFF34D399), Color(0xFFD1FAE5), Color(0xFF064E3B)),
+    COBALT("Cobalt", Color(0xFF1D4ED8), Color(0xFF60A5FA), Color(0xFFDBEAFE), Color(0xFF1E3A8A)),
+    ROSE("Rose", Color(0xFFBE123C), Color(0xFFFB7185), Color(0xFFFFE4E6), Color(0xFF881337)),
+    AMBER("Amber", Color(0xFFB45309), Color(0xFFFBBF24), Color(0xFFFEF3C7), Color(0xFF78350F))
+}
+
 @Composable
 fun ITToolsTheme(
     darkTheme: Boolean = false,
     pureOled: Boolean = false,
+    accentTheme: AccentTheme = AccentTheme.TERRACOTTA,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = when {
+    val base = when {
         pureOled -> PureOledColors
         darkTheme -> DarkEspressoColors
         else -> LightStudioColors
+    }
+    val colorScheme = if (accentTheme == AccentTheme.TERRACOTTA) {
+        base
+    } else if (darkTheme || pureOled) {
+        base.copy(primary = accentTheme.darkPrimary, primaryContainer = accentTheme.darkContainer)
+    } else {
+        base.copy(primary = accentTheme.lightPrimary, primaryContainer = accentTheme.lightContainer)
     }
     MaterialTheme(
         colorScheme = colorScheme,

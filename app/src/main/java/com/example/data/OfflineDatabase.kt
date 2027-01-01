@@ -212,12 +212,17 @@ private val Context.userPrefsDataStore: DataStore<Preferences> by preferencesDat
 
 class UserPreferencesStore(private val context: Context) {
     private val themeModeKey = stringPreferencesKey("theme_mode")
+    private val accentThemeKey = stringPreferencesKey("accent_theme")
     private val tilt3dKey = booleanPreferencesKey("tilt_3d_enabled")
     private val gridCompactKey = booleanPreferencesKey("grid_compact")
 
     val themeMode: Flow<ThemeMode> = context.userPrefsDataStore.data.map { prefs ->
         runCatching { ThemeMode.valueOf(prefs[themeModeKey] ?: ThemeMode.LIGHT.name) }
             .getOrDefault(ThemeMode.LIGHT)
+    }
+
+    val accentTheme: Flow<String> = context.userPrefsDataStore.data.map { prefs ->
+        prefs[accentThemeKey] ?: "TERRACOTTA"
     }
 
     val tilt3dEnabled: Flow<Boolean> = context.userPrefsDataStore.data.map { prefs ->
@@ -230,6 +235,10 @@ class UserPreferencesStore(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.userPrefsDataStore.edit { it[themeModeKey] = mode.name }
+    }
+
+    suspend fun setAccentTheme(name: String) {
+        context.userPrefsDataStore.edit { it[accentThemeKey] = name }
     }
 
     suspend fun setTilt3dEnabled(enabled: Boolean) {
