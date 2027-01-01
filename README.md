@@ -1,26 +1,34 @@
 # Caliber — Creator, Media & Privacy Studio for Android
 
-[![Latest Release](https://img.shields.io/github/v/release/muhammadnoumanfb-create/caliber-app?label=Download%20APK&color=D9532F&style=for-the-badge)](https://github.com/muhammadnoumanfb-create/caliber-app/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/muhammadnoumanfb-create/caliber-app?label=Download%20APK&color=047857&style=for-the-badge)](https://github.com/muhammadnoumanfb-create/caliber-app/releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/muhammadnoumanfb-create/caliber-app/build.yml?branch=main&style=for-the-badge)](https://github.com/muhammadnoumanfb-create/caliber-app/actions)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(arm64--v8a)-1F2421?style=for-the-badge)](https://github.com/muhammadnoumanfb-create/caliber-app/releases/latest)
 
-**Caliber** is a fast, zero-tracking, **84-tool** offline Android studio combining a **turbo media downloader** with **on-device creator, audio, video, PDF, wallpaper, and privacy tools** — crafted in Kotlin, Jetpack Compose, Material 3, Room, and bundled FFmpeg/yt-dlp/aria2c.
+**Caliber** is a fast, zero-tracking, **84-tool** offline Android studio combining a **turbo media downloader** with **on-device creator, audio, video, PDF, wallpaper, and privacy tools** — crafted in Kotlin, Jetpack Compose, Material 3, Room, and bundled FFmpeg / yt-dlp / aria2c.
 
 ---
 
 ## Download Latest APK
 Grab the newest signed `arm64-v8a` build straight from GitHub Releases:
 
-**→ [Download Caliber v11.0 APK](https://github.com/muhammadnoumanfb-create/caliber-app/releases/latest)**
+**→ [Download Caliber v11.1 APK](https://github.com/muhammadnoumanfb-create/caliber-app/releases/latest)**
 
-> All future releases install **in-place** with zero data loss thanks to persistent release signing.
+> All future releases install **in-place** with zero data loss thanks to persistent signing.
+
+---
+
+## Screenshots
+
+| Home (`84 Tools`) | Media Link Studio | Auto Captions Studio | Audio Pro & Remover |
+| :---: | :---: | :---: | :---: |
+| <img src="screenshots/home_studio.png" width="210" alt="Caliber Home Screen" /> | <img src="screenshots/media_studio.png" width="210" alt="Media Link Studio" /> | <img src="screenshots/auto_captions.png" width="210" alt="Auto Captions Studio" /> | <img src="screenshots/audio_pro.png" width="210" alt="Audio Pro & Remover" /> |
 
 ---
 
 ## Flagship Features
 
 ### Turbo Media Downloader (`Media Link Studio`)
-- **yt-dlp Nightly + FFmpeg + aria2c (16-connection turbo)** with up to 3 parallel downloads & 2+ MB/s speeds
+- **yt-dlp Nightly + FFmpeg + aria2c (16-connection turbo)** with up to 3 parallel downloads & **2+ MB/s** speeds
 - **In-App YouTube Login → Auto `cookies.txt`** (private on-device WebView — zero PC needed!)
 - **Whole-Account & Playlist Downloader** (`10` / `25` / `50` / `All videos` + **Only New** archive skip)
 - **Instant YouTube Thumbnails** (<2.5s direct HTTP fetch)
@@ -40,7 +48,7 @@ Grab the newest signed `arm64-v8a` build straight from GitHub Releases:
 | **4K Video Frame Grabber** | Frame-by-frame `-1`/`+1` stepping, PNG/JPG export, Set as Wallpaper & direct **4K Frame** handoff |
 | **Document Scanner** | Magic B&W / Sharp Color multi-page A4 PDF scanner |
 | **Photo Privacy Blur** | Drag boxes to pixelate or blackout faces, numbers & addresses |
-| **Photo Metadata & EXIF** | Full EXIF inspection (date shot, camera, lens, ISO, GPS → **Open in Maps**) + **Strip EXIF** |
+| **Photo Metadata & EXIF** | Full EXIF inspection (`ACCESS_MEDIA_LOCATION` + `setRequireOriginal`, date shot, camera, lens, ISO, GPS + reverse **Geocoder** address → **Open in Maps**) + **Strip EXIF** |
 | **Storage & Duplicates** | Caliber folder size breakdown, SHA-256 duplicate cleaner & temp cache wipe |
 | **FFmpeg Quick Actions** | WhatsApp `Status 30s` splitter, `Video → GIF`, lossless `ID3 Tag Editor`, `MP3 ↔ M4A` |
 
