@@ -1,12 +1,15 @@
 package com.example.ui.tools
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.location.Geocoder
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
@@ -15,7 +18,6 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -34,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.tools.MediaLinkEngine
 import com.example.ui.theme.SuccessDark
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +52,7 @@ private data class PhotoMetaReport(
     val sections: List<Pair<String, List<Pair<String, String>>>>,
     val gpsLat: Double?,
     val gpsLon: Double?,
+    val placeName: String?,
     val rawSummary: String
 )
 
@@ -62,9 +66,32 @@ fun PhotoMetadataInspectorScreen() {
     var isLoading by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+    var hasMediaLocPerm by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
+        )
+    }
 
+    val permLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMediaLocPerm = granted
+        val existing = selectedUri
+        if (granted && existing != null) {
+            isLoading = true
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { runCatching { inspectPhotoMetadata(context, existing) } }
+                isLoading = false
+                res.onSuccess { report = it }
+            }
+        }
+    }
+
+    // Use OpenDocument instead of PickVisualMedia because Android 13's Photo Picker
+    // intentionally strips GPS location EXIF even when ACCESS_MEDIA_LOCATION is granted!
     val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             selectedUri = uri
@@ -87,21 +114,54 @@ fun PhotoMetadataInspectorScreen() {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!hasMediaLocPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.LocationOn, null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        "Grant Media Location access so Android doesn't hide GPS coordinates.",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { permLauncher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION) }) {
+                        Text("Allow")
+                    }
+                }
+            }
+        }
+
         Button(
             onClick = {
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                if (!hasMediaLocPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    permLauncher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                }
+                picker.launch(arrayOf("image/*"))
             },
             modifier = Modifier.fillMaxWidth().height(50.dp)
         ) {
             Icon(Icons.Rounded.ImageSearch, null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
-            Text(if (selectedUri == null) "Pick Photo to Inspect EXIF" else "Inspect Another Photo")
+            Text(if (selectedUri == null) "Pick Original Photo (Full EXIF & GPS)" else "Inspect Another Photo")
         }
+
+        Text(
+            "Note: Original camera photos keep full GPS & shot time. WhatsApp, Instagram & downloaded screenshots strip location data when saved.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         if (isLoading) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                Text("Analyzing every EXIF, GPS & camera tag...", style = MaterialTheme.typography.bodySmall)
+                Text("Analyzing EXIF, GPS & camera tags...", style = MaterialTheme.typography.bodySmall)
             }
         }
 
@@ -160,11 +220,11 @@ fun PhotoMetadataInspectorScreen() {
                         val geo = Uri.parse("geo:${r.gpsLat},${r.gpsLon}?q=${r.gpsLat},${r.gpsLon}(Photo+Location)")
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, geo)) }
                     },
-                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
                 ) {
                     Icon(Icons.Rounded.LocationOn, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Open Shot Location in Maps (${"%.5f".format(r.gpsLat)}, ${"%.5f".format(r.gpsLon)})")
+                    Text("Open Location in Maps (${"%.5f".format(r.gpsLat)}, ${"%.5f".format(r.gpsLon)})")
                 }
             }
 
@@ -181,12 +241,12 @@ fun PhotoMetadataInspectorScreen() {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                             rows.forEach { (k, v) ->
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(k, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.42f))
+                                    Text(k, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.40f))
                                     Text(
                                         v,
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                         fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(0.58f)
+                                        modifier = Modifier.weight(0.60f)
                                     )
                                 }
                             }
@@ -201,6 +261,35 @@ fun PhotoMetadataInspectorScreen() {
         }
     }
 }
+
+private fun openOriginalStream(context: Context, uri: Uri) = run {
+    val resolver = context.contentResolver
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val permGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_MEDIA_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (permGranted) {
+            val origTry = runCatching {
+                val origUri = MediaStore.setRequireOriginal(uri)
+                resolver.openInputStream(origUri)
+            }.getOrNull()
+            if (origTry != null) return@run origTry
+        }
+    }
+    resolver.openInputStream(uri)
+}
+
+@Suppress("DEPRECATION")
+private fun reverseGeocode(context: Context, lat: Double, lon: Double): String? = runCatching {
+    if (!Geocoder.isPresent()) return null
+    val list = Geocoder(context, Locale.getDefault()).getFromLocation(lat, lon, 1)
+    val a = list?.firstOrNull() ?: return null
+    listOfNotNull(
+        a.getAddressLine(0)
+            ?: listOfNotNull(a.subLocality, a.locality, a.adminArea, a.countryName).joinToString(", ").takeIf { it.isNotBlank() }
+    ).firstOrNull()
+}.getOrNull()
 
 private fun inspectPhotoMetadata(context: Context, uri: Uri): PhotoMetaReport {
     val resolver = context.contentResolver
@@ -250,8 +339,9 @@ private fun inspectPhotoMetadata(context: Context, uri: Uri): PhotoMetaReport {
     val gpsRows = mutableListOf<Pair<String, String>>()
     var lat: Double? = null
     var lon: Double? = null
+    var place: String? = null
 
-    resolver.openInputStream(uri)?.use { stream ->
+    openOriginalStream(context, uri)?.use { stream ->
         val exif = ExifInterface(stream)
         fun addIf(list: MutableList<Pair<String, String>>, label: String, tag: String, suffix: String = "") {
             exif.getAttribute(tag)?.takeIf { it.isNotBlank() && it != "null" }?.let {
@@ -274,7 +364,7 @@ private fun inspectPhotoMetadata(context: Context, uri: Uri): PhotoMetaReport {
         addIf(cameraRows, "Copyright", ExifInterface.TAG_COPYRIGHT)
         addIf(cameraRows, "Artist / Author", ExifInterface.TAG_ARTIST)
 
-        addIf(exposureRows, "Aperture", ExifInterface.TAG_F_NUMBER, "")
+        addIf(exposureRows, "Aperture", ExifInterface.TAG_F_NUMBER)
         addIf(exposureRows, "Shutter Speed", ExifInterface.TAG_EXPOSURE_TIME, " s")
         addIf(exposureRows, "ISO", ExifInterface.TAG_ISO_SPEED_RATINGS)
         addIf(exposureRows, "Focal Length", ExifInterface.TAG_FOCAL_LENGTH)
@@ -290,13 +380,17 @@ private fun inspectPhotoMetadata(context: Context, uri: Uri): PhotoMetaReport {
             lon = latLong[1].toDouble()
             gpsRows.add("Latitude" to "%.6f°".format(lat))
             gpsRows.add("Longitude" to "%.6f°".format(lon))
+            place = reverseGeocode(context, lat!!, lon!!)
+            if (!place.isNullOrBlank()) {
+                gpsRows.add("Address / Place" to place!!)
+            }
         }
         addIf(gpsRows, "GPS Altitude", ExifInterface.TAG_GPS_ALTITUDE)
         addIf(gpsRows, "GPS Datestamp", ExifInterface.TAG_GPS_DATESTAMP)
         addIf(gpsRows, "GPS Timestamp", ExifInterface.TAG_GPS_TIMESTAMP)
         addIf(gpsRows, "GPS Direction", ExifInterface.TAG_GPS_IMG_DIRECTION)
         if (gpsRows.isEmpty()) {
-            gpsRows.add("Location Data" to "No GPS coordinates embedded in this image")
+            gpsRows.add("Location Data" to "No GPS coordinates in this file (WhatsApp/IG strip GPS, or Camera Location tag was OFF when shot)")
         }
     }
 
@@ -318,7 +412,7 @@ private fun inspectPhotoMetadata(context: Context, uri: Uri): PhotoMetaReport {
         }
     }
 
-    return PhotoMetaReport(preview, sections, lat, lon, raw.trim())
+    return PhotoMetaReport(preview, sections, lat, lon, place, raw.trim())
 }
 
 private fun aspectLabel(w: Int, h: Int): String {
