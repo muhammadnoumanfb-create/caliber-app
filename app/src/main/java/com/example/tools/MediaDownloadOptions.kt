@@ -30,11 +30,14 @@ data class MediaDownloadOptions(
     val thumbnailOnly: Boolean = false,
     val isAccountBatch: Boolean = false,
     val accountMaxItems: Int = 25,
-    val subtitleLang: String = "en"
+    val subtitleLang: String = "en",
+    val subtitlesOnly: Boolean = false,
+    val skipArchived: Boolean = true
 ) {
     val isFastM4a: Boolean get() = audioOnly && quality.equals("m4a", ignoreCase = true)
 
     fun shortLabel(): String = when {
+        subtitlesOnly -> "Transcript (${subtitleLang.uppercase()})"
         thumbnailOnly -> "Cover Thumbnail"
         audioOnly && isFastM4a -> "Audio (M4A)"
         audioOnly -> "Audio (MP3)"

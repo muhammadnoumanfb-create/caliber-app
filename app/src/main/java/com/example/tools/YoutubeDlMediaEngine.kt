@@ -111,7 +111,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             val strategies = buildClientStrategies(targetUrl, appContext)
             val hasClip = options.clipStart.isNotBlank() || options.clipEnd.isNotBlank()
             val isBatch = options.isPlaylist || options.isAccountBatch
-            val canUseAria = aria2cReady && !hasClip && !isBatch && !options.thumbnailOnly
+            val canUseAria = aria2cReady && !hasClip && !isBatch && !options.thumbnailOnly && !options.subtitlesOnly
             val template = MediaDownloadPrefs.getFileNameTemplate(appContext)
             var lastFailure: Throwable? = null
             var currentItemIndex = 0
@@ -187,20 +187,26 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                     val mediaFiles = findDownloadedFiles(
                         outputDir = jobDir,
                         preferredExt = when {
+                            options.subtitlesOnly -> "srt"
                             options.thumbnailOnly -> "jpg"
                             options.isFastM4a -> "m4a"
                             options.audioOnly -> "mp3"
                             else -> "mp4"
                         },
                         isPlaylist = isBatch,
-                        thumbnailOnly = options.thumbnailOnly
+                        thumbnailOnly = options.thumbnailOnly,
+                        subtitlesOnly = options.subtitlesOnly
                     )
                     if (mediaFiles.isEmpty()) {
-                        lastFailure = IllegalStateException("Download completed, but output file was missing.")
+                        lastFailure = IllegalStateException(
+                            if (options.subtitlesOnly) "No subtitles found for this video/language."
+                            else "Download completed, but output file was missing."
+                        )
                         break
                     }
 
                     val saveDirLabel = when {
+                        options.subtitlesOnly -> "Download"
                         options.thumbnailOnly -> "Pictures"
                         options.audioOnly -> "Music"
                         else -> "Movies"
@@ -215,6 +221,18 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                         val pub = publishToPublicDownloads(appContext, file, options.audioOnly, folderName, subFolder)
                         totalBytes += pub.sizeBytes
                         lastPublished = pub
+                        // Also save clean readable plain-text transcript alongside .srt
+                        if (options.subtitlesOnly && file.extension.equals("srt", true)) {
+                            runCatching {
+                                val plain = stripSrtToPlainText(file.readText())
+                                if (plain.isNotBlank()) {
+                                    val txtFile = File(file.parentFile, file.nameWithoutExtension + "_transcript.txt")
+                                    txtFile.writeText(plain)
+                                    val txtPub = publishToPublicDownloads(appContext, txtFile, false, folderName, subFolder)
+                                    totalBytes += txtPub.sizeBytes
+                                }
+                            }
+                        }
                     }
                     shouldCleanTemp = true
                     val finalMedia = (lastPublished ?: error("Could not save output file.")).copy(
@@ -348,6 +366,10 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             if (options.isAccountBatch && options.accountMaxItems > 0) {
                 addOption("--playlist-end", options.accountMaxItems.toString())
             }
+            if (options.skipArchived) {
+                val archive = File(appContext.filesDir, "caliber_download_archive.txt")
+                addOption("--download-archive", archive.absolutePath)
+            }
         } else {
             addOption("--no-playlist")
         }
@@ -385,7 +407,14 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             addOption("--sponsorblock-remove", "sponsor,intro,outro")
         }
 
-        if (options.thumbnailOnly) {
+        if (options.subtitlesOnly) {
+            val subLang = options.subtitleLang.ifBlank { MediaDownloadPrefs.getSubtitleLang(appContext) }
+            addOption("--skip-download")
+            addOption("--write-subs")
+            addOption("--write-auto-subs")
+            addOption("--sub-lang", subLang)
+            addOption("--convert-subs", "srt")
+        } else if (options.thumbnailOnly) {
             addOption("--skip-download")
             addOption("--write-thumbnail")
             addOption("--convert-thumbnails", "jpg")
@@ -434,12 +463,13 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         outputDir: File,
         preferredExt: String,
         isPlaylist: Boolean,
-        thumbnailOnly: Boolean = false
+        thumbnailOnly: Boolean = false,
+        subtitlesOnly: Boolean = false
     ): List<File> {
-        val ignoredExts = if (thumbnailOnly) {
-            setOf("part", "ytdl", "temp", "vtt", "srt", "json", "description", "aria2")
-        } else {
-            setOf("part", "ytdl", "temp", "webp", "vtt", "srt", "json", "description", "aria2")
+        val ignoredExts = when {
+            subtitlesOnly -> setOf("part", "ytdl", "temp", "json", "description", "aria2", "jpg", "jpeg", "png", "webp", "mp4", "mkv", "webm", "mp3", "m4a")
+            thumbnailOnly -> setOf("part", "ytdl", "temp", "vtt", "srt", "json", "description", "aria2")
+            else -> setOf("part", "ytdl", "temp", "webp", "vtt", "srt", "json", "description", "aria2")
         }
         val all = outputDir.walkTopDown()
             .filter { file ->
@@ -533,6 +563,19 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             sizeBytes = destFile.length(),
             folderLabel = folderRel
         )
+    }
+
+    private fun stripSrtToPlainText(srt: String): String {
+        val seen = LinkedHashSet<String>()
+        srt.lines().forEach { raw ->
+            val line = raw.trim()
+            if (line.isBlank()) return@forEach
+            if (line.all { it.isDigit() }) return@forEach
+            if (line.contains("-->")) return@forEach
+            val cleaned = line.replace(Regex("<[^>]+>"), "").trim()
+            if (cleaned.isNotBlank()) seen.add(cleaned)
+        }
+        return seen.joinToString("\n")
     }
 
     private fun tempFileCopyInfo(context: Context, name: String, sizeBytes: Long): File {

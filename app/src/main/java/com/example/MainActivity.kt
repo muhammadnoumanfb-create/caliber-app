@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.example.notifications.AppUpdateNotifier
 import com.example.notifications.CaliberNotificationHelper
 import com.example.tools.MediaEngineProvider
 import com.example.tools.YoutubeDlMediaEngine
@@ -44,6 +45,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             YoutubeDlMediaEngine.preWarm(applicationContext)
             YoutubeDlMediaEngine.maybeAutoUpdateEngine(applicationContext)
+            AppUpdateNotifier.maybeNotifyNewRelease(applicationContext)
         }
     }
 

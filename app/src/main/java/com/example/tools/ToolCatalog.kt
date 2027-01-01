@@ -108,6 +108,51 @@ object ToolCatalog {
             isFeatured = true
         ),
         ToolDefinition(
+            id = "video_compressor",
+            name = "Video Compressor",
+            description = "Shrink any video to an exact target MB (5–50 MB) for WhatsApp, Discord or email offline.",
+            category = ToolCategory.CREATOR,
+            icon = Icons.Rounded.Compress,
+            keywords = listOf("compress", "shrink", "mb", "size", "whatsapp", "video", "mp4", "reduce", "offline"),
+            isFeatured = true
+        ),
+        ToolDefinition(
+            id = "video_speed_loop_lab",
+            name = "Boomerang & Slow-Mo",
+            description = "Create Boomerang loops, Reverse clips & 0.25×–4× slow-mo/timelapse videos offline.",
+            category = ToolCategory.CREATOR,
+            icon = Icons.Rounded.SlowMotionVideo,
+            keywords = listOf("boomerang", "reverse", "slow motion", "slowmo", "speed", "timelapse", "loop", "video"),
+            isFeatured = true
+        ),
+        ToolDefinition(
+            id = "lossless_audio_fx_studio",
+            name = "Audio Pro & Remover",
+            description = "Lossless Video→Audio (M4A/FLAC/WAV/320k MP3) + Noise, Vocal & Music Remover offline.",
+            category = ToolCategory.CREATOR,
+            icon = Icons.Rounded.GraphicEq,
+            keywords = listOf("lossless", "video to audio", "noise remover", "vocal remover", "music remover", "karaoke", "flac", "wav", "mp3"),
+            isFeatured = true
+        ),
+        ToolDefinition(
+            id = "photo_metadata_inspector",
+            name = "Photo Metadata & EXIF",
+            description = "Inspect date shot, GPS location (Maps), camera, lens, ISO & strip EXIF metadata privately.",
+            category = ToolCategory.PRIVACY,
+            icon = Icons.Rounded.ImageSearch,
+            keywords = listOf("metadata", "exif", "location", "gps", "date", "camera", "photo", "details", "inspector", "strip"),
+            isFeatured = true
+        ),
+        ToolDefinition(
+            id = "storage_cleaner",
+            name = "Storage & Duplicates",
+            description = "Analyze Caliber media folder sizes, remove duplicate files & clean temp download cache.",
+            category = ToolCategory.MEASUREMENT,
+            icon = Icons.Rounded.DeleteSweep,
+            keywords = listOf("storage", "space", "cleaner", "duplicate", "cache", "temp", "free up", "delete"),
+            isFeatured = true
+        ),
+        ToolDefinition(
             id = "looper_beat_pad",
             name = "Beat & Lo-Fi Maker",
             description = "Generate Lo-Fi, Trap 808, Synthwave, Phonk, Afrobeat & Ambient loops with WAV download.",
@@ -415,14 +460,6 @@ object ToolCatalog {
             keywords = listOf("binary", "hex", "octal", "decimal", "radix", "base64", "bigint")
         ),
         ToolDefinition(
-            id = "roman_numeral_converter",
-            name = "Roman Numerals",
-            description = "Bidirectional conversion between Arabic numbers and Roman numerals.",
-            category = ToolCategory.CONVERTER,
-            icon = Icons.Rounded.HistoryEdu,
-            keywords = listOf("roman", "arabic", "numeral", "iv", "mmxxvi")
-        ),
-        ToolDefinition(
             id = "base64_string",
             name = "Base64 Converter",
             description = "Encode & decode Base64 strings with standard or URL-safe alphabet.",
@@ -484,14 +521,6 @@ object ToolCatalog {
             keywords = listOf("uri", "percent", "encode", "decode", "query")
         ),
         ToolDefinition(
-            id = "html_entities",
-            name = "HTML Entities",
-            description = "Escape or unescape HTML special characters and numeric entities.",
-            category = ToolCategory.WEB,
-            icon = Icons.Rounded.Html,
-            keywords = listOf("xss", "escape", "unescape", "amp", "lt", "gt")
-        ),
-        ToolDefinition(
             id = "url_parser",
             name = "URL Parser",
             description = "Break any URL into protocol, host, port, path, hash & query params.",
@@ -525,22 +554,6 @@ object ToolCatalog {
             keywords = listOf("404", "500", "200", "301", "rest", "api", "status")
         ),
         ToolDefinition(
-            id = "user_agent_parser",
-            name = "User-Agent Parser",
-            description = "Detect browser, version, OS, engine, and device type offline.",
-            category = ToolCategory.WEB,
-            icon = Icons.Rounded.Devices,
-            keywords = listOf("browser", "chrome", "safari", "os", "ua")
-        ),
-        ToolDefinition(
-            id = "mime_types",
-            name = "MIME Types",
-            description = "Lookup MIME Content-Types and file extensions instantaneously.",
-            category = ToolCategory.WEB,
-            icon = Icons.Rounded.Description,
-            keywords = listOf("content-type", "extension", "pdf", "json", "header")
-        ),
-        ToolDefinition(
             id = "meta_tag_generator",
             name = "Meta Tag Generator",
             description = "Build SEO, Open Graph, and Twitter Card HTML meta tags live.",
@@ -566,14 +579,6 @@ object ToolCatalog {
             category = ToolCategory.MEDIA,
             icon = Icons.Rounded.WifiPassword,
             keywords = listOf("wifi", "ssid", "qr", "wpa2", "share")
-        ),
-        ToolDefinition(
-            id = "svg_placeholder",
-            name = "SVG Placeholder",
-            description = "Design customizable SVG mockup placeholders with instant XML copy.",
-            category = ToolCategory.MEDIA,
-            icon = Icons.Rounded.Image,
-            keywords = listOf("svg", "placeholder", "mockup", "wireframe", "vector")
         ),
         ToolDefinition(
             id = "contrast_checker",
@@ -636,28 +641,12 @@ object ToolCatalog {
             keywords = listOf("chmod", "755", "644", "unix", "linux", "permissions")
         ),
         ToolDefinition(
-            id = "docker_run_compose",
-            name = "Docker Run → Compose",
-            description = "Convert docker run CLI commands into clean docker-compose.yml files.",
-            category = ToolCategory.DEVELOPMENT,
-            icon = Icons.Rounded.Inventory2,
-            keywords = listOf("docker", "compose", "yaml", "container", "devops")
-        ),
-        ToolDefinition(
             id = "git_cheatsheet",
             name = "Git Cheat Sheet",
             description = "Searchable Git commands library organized by workflow with 1-tap copy.",
             category = ToolCategory.DEVELOPMENT,
             icon = Icons.Rounded.AccountTree,
             keywords = listOf("git", "branch", "rebase", "stash", "commit", "merge")
-        ),
-        ToolDefinition(
-            id = "keycode_info",
-            name = "ASCII / Keycode Info",
-            description = "Inspect any character's decimal, hex, octal, binary & escape codes.",
-            category = ToolCategory.DEVELOPMENT,
-            icon = Icons.Rounded.Keyboard,
-            keywords = listOf("ascii", "char", "keycode", "utf", "hex", "decimal")
         ),
 
         // === NETWORK (5) ===
@@ -678,22 +667,6 @@ object ToolCatalog {
             icon = Icons.Rounded.Lan,
             keywords = listOf("ip", "binary", "hex", "ipv6", "int32")
         ),
-        ToolDefinition(
-            id = "mac_address_generator",
-            name = "MAC Generator",
-            description = "Generate random unicast MAC addresses with custom OUI prefix & format.",
-            category = ToolCategory.NETWORK,
-            icon = Icons.Rounded.SettingsEthernet,
-            keywords = listOf("mac", "oui", "ethernet", "random", "hardware")
-        ),
-        ToolDefinition(
-            id = "mac_address_lookup",
-            name = "MAC Vendor Lookup",
-            description = "Offline OUI prefix lookup covering major hardware manufacturers.",
-            category = ToolCategory.NETWORK,
-            icon = Icons.Rounded.Search,
-            keywords = listOf("mac", "vendor", "oui", "apple", "intel", "cisco")
-        ),
 
         // === MATH (4) ===
         ToolDefinition(
@@ -705,28 +678,12 @@ object ToolCatalog {
             keywords = listOf("calculator", "sin", "cos", "sqrt", "expression", "pi")
         ),
         ToolDefinition(
-            id = "eta_calculator",
-            name = "ETA Calculator",
-            description = "Estimate completion time and duration from total items & throughput.",
-            category = ToolCategory.MATH,
-            icon = Icons.Rounded.Timer,
-            keywords = listOf("eta", "progress", "download", "duration", "estimate")
-        ),
-        ToolDefinition(
             id = "percentage_calculator",
             name = "Percentage Calc",
             description = "Compute X% of Y, ratio percentage, and percentage change instantly.",
             category = ToolCategory.MATH,
             icon = Icons.Rounded.Percent,
             keywords = listOf("percent", "increase", "decrease", "discount", "ratio")
-        ),
-        ToolDefinition(
-            id = "benchmark_builder",
-            name = "Benchmark Builder",
-            description = "Compare sample timings with mean, median, std dev & visual bar charts.",
-            category = ToolCategory.MATH,
-            icon = Icons.Rounded.BarChart,
-            keywords = listOf("stats", "mean", "median", "ops", "latency", "chart")
         ),
 
         // === MEASUREMENT (4) ===
@@ -737,14 +694,6 @@ object ToolCatalog {
             category = ToolCategory.MEASUREMENT,
             icon = Icons.Rounded.AvTimer,
             keywords = listOf("stopwatch", "timer", "lap", "split", "clock")
-        ),
-        ToolDefinition(
-            id = "temperature_converter",
-            name = "Temperature Converter",
-            description = "Live sync across Celsius, Fahrenheit, Kelvin, Rankine & Newton.",
-            category = ToolCategory.MEASUREMENT,
-            icon = Icons.Rounded.Thermostat,
-            keywords = listOf("celsius", "fahrenheit", "kelvin", "temp", "heat")
         ),
         ToolDefinition(
             id = "unit_converter",
@@ -764,14 +713,6 @@ object ToolCatalog {
         ),
 
         // === TEXT (6) ===
-        ToolDefinition(
-            id = "lorem_ipsum",
-            name = "Lorem Ipsum",
-            description = "Generate placeholder paragraphs, sentences, or words instantly.",
-            category = ToolCategory.TEXT,
-            icon = Icons.Rounded.Subject,
-            keywords = listOf("placeholder", "dummy", "lipsum", "copy", "text")
-        ),
         ToolDefinition(
             id = "text_statistics",
             name = "Text Statistics",
@@ -831,14 +772,6 @@ object ToolCatalog {
             icon = Icons.Rounded.AccountBalance,
             keywords = listOf("iban", "bank", "mod97", "swift", "validate")
         ),
-        ToolDefinition(
-            id = "random_port_generator",
-            name = "Random Port Generator",
-            description = "Generate conflict-free random ports + search well-known IANA ports.",
-            category = ToolCategory.DATA,
-            icon = Icons.Rounded.SettingsInputComponent,
-            keywords = listOf("port", "tcp", "udp", "iana", "8080", "443")
-        ),
 
         // === EVERYDAY & FUN (8) ===
         ToolDefinition(
@@ -858,14 +791,6 @@ object ToolCatalog {
             icon = Icons.Rounded.FontDownload,
             keywords = listOf("font", "fonts", "fancy", "cursive", "bold", "italic", "unicode", "bio", "style", "instagram"),
             isFeatured = true
-        ),
-        ToolDefinition(
-            id = "symbol_bio_builder",
-            name = "Bio Symbols & Lines",
-            description = "Aesthetic stars, arrows, borders & caption dividers ready to tap-copy.",
-            category = ToolCategory.EVERYDAY,
-            icon = Icons.Rounded.AutoAwesome,
-            keywords = listOf("symbol", "divider", "border", "bio", "star", "arrow", "instagram", "tiktok")
         ),
         ToolDefinition(
             id = "coin_dice_oracle",

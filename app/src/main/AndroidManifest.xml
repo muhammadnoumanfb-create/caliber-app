@@ -61,6 +61,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".YouTubeCookieLoginActivity"
+            android:exported="false"
+            android:label="YouTube Login"
+            android:theme="@style/Theme.MyApplication" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

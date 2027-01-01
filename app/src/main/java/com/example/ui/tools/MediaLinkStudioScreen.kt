@@ -129,6 +129,7 @@ fun MediaLinkStudioScreen(
     var isPlaylist by remember { mutableStateOf(false) }
     var isAccountBatch by remember { mutableStateOf(false) }
     var accountMaxItems by remember { mutableIntStateOf(25) }
+    var skipArchived by remember { mutableStateOf(true) }
     var embedSubs by remember { mutableStateOf(initialPrefs.embedSubs) }
     var subtitleLang by remember { mutableStateOf(MediaDownloadPrefs.getSubtitleLang(context)) }
     var skipSponsors by remember { mutableStateOf(initialPrefs.skipSponsors) }
@@ -202,7 +203,8 @@ fun MediaLinkStudioScreen(
             skipSponsors = skipSponsors,
             isAccountBatch = isAccountBatch || isLikelyAccountUrl(targetUrl),
             accountMaxItems = accountMaxItems,
-            subtitleLang = subtitleLang
+            subtitleLang = subtitleLang,
+            skipArchived = skipArchived
         )
         MediaDownloadPrefs.save(context, opts)
         val allUrls = extractAllUrls(targetUrl)
@@ -763,6 +765,11 @@ fun MediaLinkStudioScreen(
                             label = { Text(label, maxLines = 1, softWrap = false) }
                         )
                     }
+                    FilterChip(
+                        selected = skipArchived,
+                        onClick = { skipArchived = !skipArchived },
+                        label = { Text("Only New", maxLines = 1, softWrap = false) }
+                    )
                 }
             }
 
@@ -899,6 +906,45 @@ fun MediaLinkStudioScreen(
                     Spacer(Modifier.width(4.dp))
                     Text("In 1 Hour", maxLines = 1, softWrap = false)
                 }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val target = urlInput.trim()
+                    if (target.isBlank()) return@OutlinedButton
+                    MediaDownloadService.start(
+                        context = context,
+                        url = target,
+                        title = preview?.title ?: "Transcript",
+                        thumbnailUrl = preview?.thumbnailUrl,
+                        audioOnly = false,
+                        quality = "srt",
+                        options = MediaDownloadOptions(
+                            subtitleLang = subtitleLang,
+                            subtitlesOnly = true
+                        )
+                    )
+                    Toast.makeText(context, "Saving transcript (.srt + .txt) to Download/Caliber...", Toast.LENGTH_LONG).show()
+                },
+                enabled = urlInput.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) {
+                Icon(Icons.Rounded.Description, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Save Subtitles / Transcript Only (${subtitleLang.uppercase()})", maxLines = 1, softWrap = false)
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val intent = Intent(context, com.example.YouTubeCookieLoginActivity::class.java)
+                    context.startActivity(intent)
+                },
+                enabled = !isDownloading,
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) {
+                Icon(Icons.Rounded.Login, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Sign in to YouTube (Auto Cookies)")
             }
 
             OutlinedButton(

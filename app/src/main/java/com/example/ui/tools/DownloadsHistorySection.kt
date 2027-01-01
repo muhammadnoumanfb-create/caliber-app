@@ -51,6 +51,23 @@ fun DownloadsHistorySection(
     val scope = rememberCoroutineScope()
     val dao = remember(context) { AppDatabase.getInstance(context).downloadDao() }
     val records by dao.observeAll().collectAsState(initial = emptyList())
+    var searchQuery by remember { mutableStateOf("") }
+    var filterTab by remember { mutableStateOf("All") }
+    val filteredRecords = remember(records, searchQuery, filterTab) {
+        records.filter { rec ->
+            val qOk = searchQuery.isBlank() ||
+                rec.title.contains(searchQuery, ignoreCase = true) ||
+                rec.url.contains(searchQuery, ignoreCase = true)
+            val fOk = when (filterTab) {
+                "Video" -> !rec.audioOnly && !rec.quality.equals("image", true) && !rec.quality.equals("thumbnail", true)
+                "Audio" -> rec.audioOnly
+                "Images" -> rec.quality.equals("image", true) || rec.quality.equals("thumbnail", true) || rec.fileName?.endsWith(".gif", true) == true
+                "Failed" -> rec.status == "FAILED"
+                else -> true
+            }
+            qOk && fOk
+        }
+    }
     val serviceState by MediaDownloadService.state.collectAsState()
 
     var previewRecord by remember { mutableStateOf<DownloadRecordEntity?>(null) }
@@ -215,13 +232,34 @@ fun DownloadsHistorySection(
             }
         }
 
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search history by title or site...") },
+            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("All", "Video", "Audio", "Images", "Failed").forEach { tab ->
+                FilterChip(
+                    selected = filterTab == tab,
+                    onClick = { filterTab = tab },
+                    label = { Text(tab, maxLines = 1, softWrap = false) }
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text("Queue & History (${records.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Queue & History (${filteredRecords.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 if (serviceState.activeCount > 0 || serviceState.queueRemaining > 0) {
                     Text("${serviceState.activeCount} active · ${serviceState.queueRemaining} waiting", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
@@ -243,7 +281,7 @@ fun DownloadsHistorySection(
             }
         }
 
-        records.forEach { rec ->
+        filteredRecords.forEach { rec ->
             val liveJob = serviceState.activeJobs[rec.id]
             val isActive = liveJob != null
             val liveProgress = liveJob?.progress ?: rec.progress

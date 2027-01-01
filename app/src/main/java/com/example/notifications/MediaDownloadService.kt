@@ -196,7 +196,9 @@ class MediaDownloadService : Service() {
                     thumbnailOnly = intent.getBooleanExtra(EXTRA_THUMB_ONLY, false),
                     isAccountBatch = intent.getBooleanExtra(EXTRA_ACCOUNT_BATCH, false),
                     accountMaxItems = intent.getIntExtra(EXTRA_ACCOUNT_MAX, 25),
-                    subtitleLang = intent.getStringExtra(EXTRA_SUB_LANG) ?: MediaDownloadPrefs.getSubtitleLang(applicationContext)
+                    subtitleLang = intent.getStringExtra(EXTRA_SUB_LANG) ?: MediaDownloadPrefs.getSubtitleLang(applicationContext),
+                    subtitlesOnly = intent.getBooleanExtra(EXTRA_SUBS_ONLY, false),
+                    skipArchived = intent.getBooleanExtra(EXTRA_SKIP_ARCHIVED, true)
                 )
                 val jobKey = stableJobKey(url, opts)
                 ensureForeground(title, "Starting download...")
@@ -687,6 +689,8 @@ class MediaDownloadService : Service() {
         private const val EXTRA_THUMB_ONLY = "extra_thumb_only"
         private const val EXTRA_ACCOUNT_BATCH = "extra_account_batch"
         private const val EXTRA_ACCOUNT_MAX = "extra_account_max"
+        private const val EXTRA_SUBS_ONLY = "extra_subs_only"
+        private const val EXTRA_SKIP_ARCHIVED = "extra_skip_archived"
         private const val EXTRA_SUB_LANG = "extra_sub_lang"
 
         private const val SUMMARY_NOTIF_ID = 8400
@@ -723,6 +727,8 @@ class MediaDownloadService : Service() {
                 putExtra(EXTRA_ACCOUNT_BATCH, options.isAccountBatch)
                 putExtra(EXTRA_ACCOUNT_MAX, options.accountMaxItems)
                 putExtra(EXTRA_SUB_LANG, options.subtitleLang)
+                putExtra(EXTRA_SUBS_ONLY, options.subtitlesOnly)
+                putExtra(EXTRA_SKIP_ARCHIVED, options.skipArchived)
             }
             ContextCompat.startForegroundService(context.applicationContext, intent)
         }

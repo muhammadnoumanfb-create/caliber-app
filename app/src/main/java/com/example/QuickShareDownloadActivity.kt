@@ -196,6 +196,40 @@ class QuickShareDownloadActivity : ComponentActivity() {
                                 }
                             }
 
+                            // 1-TAP PRESETS
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AssistChip(
+                                    onClick = {
+                                        launchBackgroundDownload(
+                                            extractedUrl, displayTitle, thumbUrl,
+                                            remembered.copy(audioOnly = false, thumbnailOnly = false, quality = "480", h264Compatible = true, skipSponsors = skipAds, isPlaylist = includePlaylist)
+                                        )
+                                    },
+                                    label = { Text("WhatsApp 480p", maxLines = 1, softWrap = false) }
+                                )
+                                AssistChip(
+                                    onClick = {
+                                        launchBackgroundDownload(
+                                            extractedUrl, displayTitle, thumbUrl,
+                                            remembered.copy(audioOnly = true, thumbnailOnly = false, quality = "m4a", skipSponsors = true, isPlaylist = includePlaylist)
+                                        )
+                                    },
+                                    label = { Text("Podcast M4A", maxLines = 1, softWrap = false) }
+                                )
+                                AssistChip(
+                                    onClick = {
+                                        launchBackgroundDownload(
+                                            extractedUrl, displayTitle, thumbUrl,
+                                            remembered.copy(audioOnly = false, thumbnailOnly = false, quality = "1080", embedSubs = true, subtitleLang = MediaDownloadPrefs.getSubtitleLang(this@QuickShareDownloadActivity), isPlaylist = includePlaylist)
+                                        )
+                                    },
+                                    label = { Text("Cinema + Subs", maxLines = 1, softWrap = false) }
+                                )
+                            }
+
                             // VIDEO Section (Plain English Labels)
                             Text(
                                 "VIDEO",
