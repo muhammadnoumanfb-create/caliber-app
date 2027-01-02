@@ -390,13 +390,16 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         // Fast multi-connection download with 1-second live progress reporting
         if (useAria2c) {
             addOption("--downloader", "libaria2c.so")
-            addOption("--downloader-args", "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --max-connection-per-server=16 --summary-interval=1 --console-log-level=notice")
+            addOption(
+                "--downloader-args",
+                "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --max-connection-per-server=16 --summary-interval=1 --console-log-level=notice --connect-timeout=10 --timeout=20 --retry-wait=1"
+            )
         } else {
             addOption("--newline")
-            addOption("--concurrent-fragments", "8")
+            addOption("--concurrent-fragments", "12")
             addOption("--http-chunk-size", "10M")
         }
-        addOption("--buffer-size", "16K")
+        addOption("--buffer-size", "64K")
         addOption("--retries", "10")
         addOption("--fragment-retries", "10")
         addOption("--socket-timeout", "15")
