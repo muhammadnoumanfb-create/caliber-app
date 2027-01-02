@@ -13,12 +13,19 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -145,6 +152,19 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                     extractorArgs = extractorArgs,
                     useAria2c = tryAria,
                     namePattern = template.pattern,
+                    onDiskProgress = { frac, text ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiUpdateMs >= 450L) {
+                            lastUiUpdateMs = now
+                            val overallFrac = if (options.isPlaylist && totalItems > 1 && currentItemIndex > 0) {
+                                (((currentItemIndex - 1) + frac) / totalItems.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                frac
+                            }
+                            val itemPrefix = if (totalItems > 1 && currentItemIndex > 0) "$currentItemIndex/$totalItems · " else ""
+                            onProgress(overallFrac, "$itemPrefix$text")
+                        }
+                    },
                     onLine = { progress, eta, line ->
                         itemRegex.find(line)?.let { match ->
                             currentItemIndex = match.groupValues[1].toIntOrNull() ?: currentItemIndex
@@ -168,7 +188,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                     }
                 )
 
-                // If aria2c exited with a downloader error on first try, silently fall back to native -N 8 once
+                // If aria2c exited with a downloader error on first try, silently fall back to native -N 12 once
                 val finalOutcome = if (attemptOutcome.isFailure && tryAria) {
                     onProgress(0.02f, "Retrying faster connection...")
                     var lastFallbackMs = 0L
@@ -179,6 +199,13 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                         extractorArgs = extractorArgs,
                         useAria2c = false,
                         namePattern = template.pattern,
+                        onDiskProgress = { frac, text ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastFallbackMs >= 450L) {
+                                lastFallbackMs = now
+                                onProgress(frac, text)
+                            }
+                        },
                         onLine = { progress, eta, line ->
                             val parsed = parseAnyProgress(progress, eta, line)
                             if (parsed != null) {
@@ -281,8 +308,9 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         extractorArgs: String?,
         useAria2c: Boolean,
         namePattern: String,
+        onDiskProgress: (Float, String) -> Unit = { _, _ -> },
         onLine: (Float, Long, String) -> Unit
-    ): Result<Unit> {
+    ): Result<Unit> = coroutineScope {
         val request = buildDownloadRequest(
             targetUrl = targetUrl,
             outputDir = jobDir,
@@ -298,14 +326,65 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                 runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
             }
         }
-        return try {
-            YoutubeDL.getInstance().execute(request, processId, onLine)
+        val lastLineProgressMs = AtomicLong(0L)
+        val wrappedOnLine: (Float, Long, String) -> Unit = { p, eta, line ->
+            if (p >= 0f || ariaProgressRegex.containsMatchIn(line) || ytdlpPctRegex.containsMatchIn(line)) {
+                lastLineProgressMs.set(System.currentTimeMillis())
+            }
+            onLine(p, eta, line)
+        }
+
+        // Exact binary .aria2 control file monitor: reads real chunk bitfield + totalLength every 500ms
+        // so notification ALWAYS shows exact live %, MB downloaded, total MB, speed & ETA even when aria2c buffers stdout!
+        val monitorJob = launch(Dispatchers.IO) {
+            var prevDoneBytes = 0L
+            var prevSampleMs = System.currentTimeMillis()
+            var emaSpeedBps = 0.0
+            while (isActive) {
+                delay(500L)
+                if (System.currentTimeMillis() - lastLineProgressMs.get() < 1_200L) continue
+                val snapshot = readAriaOrPartProgress(jobDir) ?: continue
+                val now = System.currentTimeMillis()
+                val dtSec = ((now - prevSampleMs) / 1000.0).coerceAtLeast(0.1)
+                if (snapshot.downloadedBytes > prevDoneBytes) {
+                    val instSpeed = (snapshot.downloadedBytes - prevDoneBytes) / dtSec
+                    emaSpeedBps = if (emaSpeedBps <= 0.0) instSpeed else (emaSpeedBps * 0.6 + instSpeed * 0.4)
+                    prevDoneBytes = snapshot.downloadedBytes
+                    prevSampleMs = now
+                }
+                val speedStr = if (emaSpeedBps > 1024.0) "${formatBytesCompact(emaSpeedBps.toLong())}/s" else null
+                if (snapshot.totalBytes > 0L) {
+                    val frac = (snapshot.downloadedBytes.toDouble() / snapshot.totalBytes.toDouble()).toFloat().coerceIn(0.01f, 0.99f)
+                    val pct = (frac * 100f).toInt().coerceIn(1, 99)
+                    val etaStr = if (emaSpeedBps > 4096.0 && snapshot.totalBytes > snapshot.downloadedBytes) {
+                        val secs = ((snapshot.totalBytes - snapshot.downloadedBytes) / emaSpeedBps).toLong().coerceIn(1L, 86399L)
+                        if (secs >= 60) "${secs / 60}m${secs % 60}s" else "${secs}s"
+                    } else null
+                    val text = buildString {
+                        append("$pct% · ${formatBytesCompact(snapshot.downloadedBytes)} / ${formatBytesCompact(snapshot.totalBytes)}")
+                        if (!speedStr.isNullOrBlank()) append(" · $speedStr")
+                        if (!etaStr.isNullOrBlank()) append(" · ETA $etaStr")
+                    }
+                    onDiskProgress(frac, text)
+                } else if (snapshot.downloadedBytes > 64_000L) {
+                    val text = buildString {
+                        append("${formatBytesCompact(snapshot.downloadedBytes)} downloaded")
+                        if (!speedStr.isNullOrBlank()) append(" · $speedStr")
+                    }
+                    onDiskProgress(0.05f, text)
+                }
+            }
+        }
+
+        try {
+            YoutubeDL.getInstance().execute(request, processId, wrappedOnLine)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
+            monitorJob.cancel()
             cancelHandle?.dispose()
         }
     }
@@ -679,6 +758,61 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             """([0-9.]+[KMGTP]?i?B)/([0-9.]+[KMGTP]?i?B)\s*\((\d{1,3})%\)(?:.*?DL:([0-9.]+[KMGTP]?i?B(?:/s)?))?(?:.*?ETA:([0-9hms]+))?""",
             RegexOption.IGNORE_CASE
         )
+
+        private data class DiskProgress(val downloadedBytes: Long, val totalBytes: Long)
+
+        private fun formatBytesCompact(bytes: Long): String {
+            return when {
+                bytes >= 1_073_741_824L -> String.format("%.2f GB", bytes / 1_073_741_824.0)
+                bytes >= 1_048_576L -> String.format("%.1f MB", bytes / 1_048_576.0)
+                bytes >= 1_024L -> String.format("%.0f KB", bytes / 1_024.0)
+                else -> "$bytes B"
+            }
+        }
+
+        /**
+         * Reads exact downloadedBytes & totalBytes directly from aria2 v1 control files (*.aria2):
+         * version(2) + ext(4) + infoHashLen(4) + infoHash + pieceLen(4) + totalLen(8) + uploadLen(8) + bfLen(4) + bitfield.
+         * Falls back to raw *.part size if no .aria2 control file is present.
+         */
+        private fun readAriaOrPartProgress(jobDir: File): DiskProgress? {
+            if (!jobDir.exists()) return null
+            val ariaFiles = jobDir.walkTopDown().filter { it.isFile && it.extension.equals("aria2", true) }.toList()
+            if (ariaFiles.isNotEmpty()) {
+                var sumDone = 0L
+                var sumTotal = 0L
+                for (af in ariaFiles) {
+                    runCatching {
+                        val bytes = af.readBytes()
+                        if (bytes.size < 34) return@runCatching
+                        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+                        val version = bb.getShort(0).toInt() and 0xFFFF
+                        if (version != 1) return@runCatching
+                        val ihLen = bb.getInt(6)
+                        if (ihLen < 0 || ihLen > 1024) return@runCatching
+                        val off = 10 + ihLen
+                        if (bytes.size < off + 24) return@runCatching
+                        val pieceLen = bb.getInt(off).toLong() and 0xFFFFFFFFL
+                        val totalLen = bb.getLong(off + 4)
+                        val bfLen = bb.getInt(off + 20)
+                        if (pieceLen <= 0L || totalLen <= 0L || bfLen <= 0 || bytes.size < off + 24 + bfLen) return@runCatching
+                        var donePieces = 0L
+                        val bfStart = off + 24
+                        for (i in 0 until bfLen) {
+                            donePieces += Integer.bitCount(bytes[bfStart + i].toInt() and 0xFF)
+                        }
+                        val doneBytes = (donePieces * pieceLen).coerceAtMost(totalLen)
+                        sumDone += doneBytes
+                        sumTotal += totalLen
+                    }
+                }
+                if (sumTotal > 0L) return DiskProgress(sumDone, sumTotal)
+            }
+            val partBytes = jobDir.walkTopDown()
+                .filter { it.isFile && (it.name.endsWith(".part", true) || it.extension.lowercase() in setOf("mp4", "m4a", "webm", "mkv")) }
+                .sumOf { it.length() }
+            return if (partBytes > 0L) DiskProgress(partBytes, 0L) else null
+        }
 
         private data class ParsedProgress(
             val frac: Float,
