@@ -92,7 +92,7 @@ object AutoCaptionsEngine {
     private fun runFfmpeg(context: Context, args: List<String>) {
         YoutubeDlMediaEngine.preWarm(context)
         val bin = ffmpegBinary(context)
-        check(bin.exists()) { "FFmpeg not initialized yet. Open Media Link Studio once first." }
+        check(bin.exists()) { "Video engine not ready yet. Open Media Link Studio once first." }
         val cmd = mutableListOf(bin.absolutePath, "-y")
         cmd.addAll(args)
         val pb = ProcessBuilder(cmd)

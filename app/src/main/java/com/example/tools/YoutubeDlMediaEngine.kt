@@ -47,7 +47,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             ?: "Media"
         val sourceLabel = info.extractorKey?.takeIf { it.isNotBlank() }
             ?: info.extractor?.takeIf { it.isNotBlank() }
-            ?: "yt-dlp"
+            ?: "Media"
 
         val preview = MediaPreview(
             url = targetUrl,
@@ -126,7 +126,6 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                         if (options.continuePartial) 0.05f else 0.01f,
                         when {
                             options.continuePartial -> "Resuming download..."
-                            tryAria -> "Turbo starting (16×)..."
                             else -> "Starting download..."
                         }
                     )
@@ -138,6 +137,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                     }
                 }
 
+                var lastUiUpdateMs = 0L
                 val attemptOutcome = executeAttempt(
                     targetUrl = targetUrl,
                     jobDir = jobDir,
@@ -150,21 +150,28 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                             currentItemIndex = match.groupValues[1].toIntOrNull() ?: currentItemIndex
                             totalItems = match.groupValues[2].toIntOrNull() ?: totalItems
                         }
-                        if (progress >= 0f) {
-                            val rawFrac = (progress / 100f).coerceIn(0f, 1f)
-                            val overallFrac = if (options.isPlaylist && totalItems > 1 && currentItemIndex > 0) {
-                                (((currentItemIndex - 1) + rawFrac) / totalItems.toFloat()).coerceIn(0f, 1f)
-                            } else {
-                                rawFrac
+                        val parsed = parseAnyProgress(progress, eta, line)
+                        if (parsed != null) {
+                            val now = System.currentTimeMillis()
+                            if (parsed.frac >= 0.99f || now - lastUiUpdateMs >= 350L || line.contains("[Merger]", true) || line.contains("[ExtractAudio]", true)) {
+                                lastUiUpdateMs = now
+                                val overallFrac = if (options.isPlaylist && totalItems > 1 && currentItemIndex > 0) {
+                                    (((currentItemIndex - 1) + parsed.frac) / totalItems.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    parsed.frac
+                                }
+                                onProgress(overallFrac, formatRichProgressStatus(parsed, line, currentItemIndex, totalItems))
                             }
-                            onProgress(overallFrac, formatProgressStatus(rawFrac, eta, line, currentItemIndex, totalItems))
+                        } else if (line.contains("[Merger]", true) || line.contains("[ExtractAudio]", true) || line.contains("[EmbedThumbnail]", true) || line.contains("[EmbedSubtitle]", true) || line.contains("[SponsorBlock]", true)) {
+                            onProgress(0.95f, formatStageStatus(line, currentItemIndex, totalItems))
                         }
                     }
                 )
 
                 // If aria2c exited with a downloader error on first try, silently fall back to native -N 8 once
                 val finalOutcome = if (attemptOutcome.isFailure && tryAria) {
-                    onProgress(0.02f, "Switching to native turbo (-N 8)...")
+                    onProgress(0.02f, "Retrying faster connection...")
+                    var lastFallbackMs = 0L
                     executeAttempt(
                         targetUrl = targetUrl,
                         jobDir = jobDir,
@@ -173,9 +180,15 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
                         useAria2c = false,
                         namePattern = template.pattern,
                         onLine = { progress, eta, line ->
-                            if (progress >= 0f) {
-                                val rawFrac = (progress / 100f).coerceIn(0f, 1f)
-                                onProgress(rawFrac, formatProgressStatus(rawFrac, eta, line, currentItemIndex, totalItems))
+                            val parsed = parseAnyProgress(progress, eta, line)
+                            if (parsed != null) {
+                                val now = System.currentTimeMillis()
+                                if (parsed.frac >= 0.99f || now - lastFallbackMs >= 350L) {
+                                    lastFallbackMs = now
+                                    onProgress(parsed.frac, formatRichProgressStatus(parsed, line, currentItemIndex, totalItems))
+                                }
+                            } else if (line.contains("[Merger]", true) || line.contains("[ExtractAudio]", true) || line.contains("[EmbedThumbnail]", true) || line.contains("[EmbedSubtitle]", true)) {
+                                onProgress(0.95f, formatStageStatus(line, currentItemIndex, totalItems))
                             }
                         }
                     )
@@ -374,11 +387,12 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             addOption("--no-playlist")
         }
 
-        // Max-speed downloading: aria2c 16-connection turbo or native -N 8 parallel fragments
+        // Fast multi-connection download with 1-second live progress reporting
         if (useAria2c) {
             addOption("--downloader", "libaria2c.so")
-            addOption("--downloader-args", "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --max-connection-per-server=16")
+            addOption("--downloader-args", "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --max-connection-per-server=16 --summary-interval=1 --console-log-level=notice")
         } else {
+            addOption("--newline")
             addOption("--concurrent-fragments", "8")
             addOption("--http-chunk-size", "10M")
         }
@@ -657,6 +671,82 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         private val previewCache = ConcurrentHashMap<String, MediaPreview>()
         private val itemRegex = Regex("""Downloading item\s+(\d+)\s+of\s+(\d+)""", RegexOption.IGNORE_CASE)
         private val speedRegex = Regex("""\bat\s+([0-9.]+\s*[KMGTP]?i?B/s)""", RegexOption.IGNORE_CASE)
+        private val ytdlpPctRegex = Regex("""(\d+(?:\.\d+)?)%\s+of\s+~?\s*([0-9.]+\s*[KMGTP]?i?B)""", RegexOption.IGNORE_CASE)
+        private val ariaProgressRegex = Regex(
+            """([0-9.]+[KMGTP]?i?B)/([0-9.]+[KMGTP]?i?B)\s*\((\d{1,3})%\)(?:.*?DL:([0-9.]+[KMGTP]?i?B(?:/s)?))?(?:.*?ETA:([0-9hms]+))?""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private data class ParsedProgress(
+            val frac: Float,
+            val sizeText: String?,
+            val speedText: String?,
+            val etaText: String?,
+        )
+
+        private fun parseAnyProgress(callbackProgress: Float, etaSec: Long, line: String): ParsedProgress? {
+            // 1. aria2c format: "12MiB/45MiB(26%) CN:16 DL:3.2MiB ETA:10s"
+            ariaProgressRegex.find(line)?.let { m ->
+                val done = m.groupValues[1].replace("iB", "B")
+                val total = m.groupValues[2].replace("iB", "B")
+                val pct = (m.groupValues[3].toIntOrNull() ?: 0).coerceIn(0, 100)
+                val dl = m.groupValues[4].takeIf { it.isNotBlank() }?.let { raw ->
+                    val cleaned = raw.replace("iB", "B")
+                    if (cleaned.endsWith("/s", true)) cleaned else "$cleaned/s"
+                }
+                val eta = m.groupValues[5].takeIf { it.isNotBlank() }
+                val sizeStr = if (total.startsWith("0")) done else "$done / $total"
+                return ParsedProgress(pct / 100f, sizeStr, dl, eta)
+            }
+
+            // 2. Native yt-dlp format: "[download] 26.5% of 45.20MiB at 2.10MiB/s ETA 00:10"
+            val ytMatch = ytdlpPctRegex.find(line)
+            if (ytMatch != null || callbackProgress >= 0f) {
+                val pctFloat = ytMatch?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: callbackProgress
+                val frac = (pctFloat / 100f).coerceIn(0f, 1f)
+                val totalClean = ytMatch?.groupValues?.getOrNull(2)?.replace(" ", "")?.replace("iB", "B")
+                val speed = speedRegex.find(line)?.groupValues?.getOrNull(1)?.replace(" ", "")?.replace("iB", "B")
+                val etaText = if (etaSec in 1..86399) {
+                    val mins = etaSec / 60
+                    val secs = etaSec % 60
+                    if (mins > 0) "${mins}m${secs}s" else "${secs}s"
+                } else null
+                return ParsedProgress(frac, totalClean?.let { "of $it" }, speed, etaText)
+            }
+            return null
+        }
+
+        private fun formatStageStatus(line: String, itemIdx: Int, totalItems: Int): String {
+            val itemPrefix = if (totalItems > 1 && itemIdx > 0) "$itemIdx/$totalItems · " else ""
+            return when {
+                line.contains("[ExtractAudio]", true) -> "${itemPrefix}Converting audio..."
+                line.contains("[Merger]", true) -> "${itemPrefix}Finishing video..."
+                line.contains("[EmbedThumbnail]", true) -> "${itemPrefix}Adding cover art..."
+                line.contains("[EmbedSubtitle]", true) -> "${itemPrefix}Adding subtitles..."
+                line.contains("[SponsorBlock]", true) -> "${itemPrefix}Skipping sponsors..."
+                else -> "${itemPrefix}Processing..."
+            }
+        }
+
+        private fun formatRichProgressStatus(
+            p: ParsedProgress,
+            line: String,
+            itemIdx: Int,
+            totalItems: Int
+        ): String {
+            if (line.contains("[ExtractAudio]", true) || line.contains("[Merger]", true) || line.contains("[EmbedThumbnail]", true) || line.contains("[EmbedSubtitle]", true) || line.contains("[SponsorBlock]", true)) {
+                return formatStageStatus(line, itemIdx, totalItems)
+            }
+            val itemPrefix = if (totalItems > 1 && itemIdx > 0) "$itemIdx/$totalItems · " else ""
+            val pct = (p.frac * 100f).toInt().coerceIn(0, 100)
+            return buildString {
+                append(itemPrefix)
+                append("$pct%")
+                if (!p.sizeText.isNullOrBlank()) append(" · ${p.sizeText}")
+                if (!p.speedText.isNullOrBlank()) append(" · ${p.speedText}")
+                if (!p.etaText.isNullOrBlank()) append(" · ETA ${p.etaText}")
+            }
+        }
 
         fun preWarm(context: Context) {
             runCatching { ensureInitialized(context.applicationContext) }
@@ -666,7 +756,7 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             return runCatching {
                 YoutubeDL.getInstance().versionName(context.applicationContext)
                     ?: YoutubeDL.getInstance().version(context.applicationContext)
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "yt-dlp bundled"
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Built-in engine"
         }
 
         fun maybeAutoUpdateEngine(context: Context) {
@@ -823,11 +913,11 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
             val lower = raw.lowercase()
             return when {
                 lower.contains("not a bot") || lower.contains("sign in to confirm") ->
-                    "YouTube blocked anonymous access on this network (bot check). Tap 'Import cookies.txt', switch Wi-Fi/Mobile Data, or tap 'Update Engine'."
+                    "YouTube asked for verification. Sign in to YouTube or tap Update Engine."
                 lower.contains("sabr") ->
-                    "YouTube returned SABR-only streams. Try importing cookies.txt or tapping 'Update Engine'."
+                    "YouTube blocked this stream. Sign in to YouTube or tap Update Engine."
                 lower.contains("requested format is not available") ->
-                    "Requested quality isn't available for this video. Try 'Best' or turn off H.264 mode."
+                    "Selected quality isn't available. Try 'Best' or turn off WhatsApp-safe mode."
                 lower.contains("permission denied") || lower.contains("eacces") ->
                     "Storage write denied. Please update to the latest build and retry."
                 raw.isBlank() -> "Download failed."

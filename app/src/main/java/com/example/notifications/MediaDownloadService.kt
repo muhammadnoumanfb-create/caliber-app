@@ -476,22 +476,25 @@ class MediaDownloadService : Service() {
         val count = runningProgress.size
         val queued = queue.size
         val title = if (count <= 1) runningProgress.values.firstOrNull()?.title ?: "Caliber Downloads" else "$count downloads running"
-        val avg = if (count > 0) (runningProgress.values.map { it.progress }.average() * 100).toInt() else 0
+        val avg = if (count > 0) (runningProgress.values.map { it.progress }.average() * 100).toInt().coerceIn(0, 100) else 0
+        val singleJobStatus = runningProgress.values.firstOrNull()?.status
         val text = buildString {
-            append(if (count <= 1) runningProgress.values.firstOrNull()?.status ?: "$avg%" else "$avg% overall")
+            append(if (count <= 1) (singleJobStatus ?: "$avg%") else "$avg% overall")
             if (queued > 0) append(" · $queued queued")
         }
-        val n = NotificationCompat.Builder(this, CaliberNotificationHelper.DOWNLOAD_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CaliberNotificationHelper.DOWNLOAD_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setProgress(100, avg.coerceIn(0, 100), avg <= 0)
+            .setProgress(100, avg, avg <= 0)
             .setContentIntent(openAppPendingIntent())
-            .build()
-        runCatching { NotificationManagerCompat.from(this).notify(SUMMARY_NOTIF_ID, n) }
+        if (avg > 0) {
+            builder.setSubText("$avg%")
+        }
+        runCatching { NotificationManagerCompat.from(this).notify(SUMMARY_NOTIF_ID, builder.build()) }
     }
 
     private fun updateJobNotification(
@@ -520,15 +523,17 @@ class MediaDownloadService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val clampedPct = progressPct.coerceIn(0, 100)
         val n = NotificationCompat.Builder(this, CaliberNotificationHelper.DOWNLOAD_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setLargeIcon(largeIcon)
             .setContentTitle(job.title)
             .setContentText(text)
+            .setSubText(if (clampedPct > 0) "$clampedPct%" else null)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setProgress(100, progressPct.coerceIn(0, 100), progressPct <= 0)
+            .setProgress(100, clampedPct, clampedPct <= 0)
             .setContentIntent(openAppPendingIntent())
             .addAction(android.R.drawable.ic_media_pause, "Pause", pausePi)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelPi)

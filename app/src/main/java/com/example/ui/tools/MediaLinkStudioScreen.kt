@@ -104,7 +104,7 @@ fun MediaLinkStudioScreen(
                 },
                 onFailure = { err ->
                     isError = true
-                    err.localizedMessage ?: "Failed to import cookies.txt."
+                    err.localizedMessage ?: "Failed to import cookies."
                 }
             )
             statusMsg = msg
@@ -211,11 +211,11 @@ fun MediaLinkStudioScreen(
         val batch = if (allUrls.size > 1) allUrls else listOf(targetUrl)
         isError = false
         statusMsg = if (batch.size > 1) {
-            "Queued ${batch.size} parallel turbo downloads!"
+            "Queued ${batch.size} downloads!"
         } else if (isDownloading) {
             "Queued alongside ${serviceState.activeCount} active download(s)!"
         } else {
-            "Starting turbo download in background..."
+            "Starting download in background..."
         }
         batch.forEach { link ->
             val label = if (batch.size == 1) preview?.title?.takeIf { it.isNotBlank() } ?: "Caliber Download" else "Batch Download"
@@ -1004,7 +1004,7 @@ fun MediaLinkStudioScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (cookiesLoaded) "Cookies Active" else "Import cookies.txt")
+                    Text(if (cookiesLoaded) "YouTube Connected ✓" else "Import Cookies")
                 }
                 if (cookiesLoaded) {
                     TextButton(
@@ -1025,7 +1025,7 @@ fun MediaLinkStudioScreen(
                 ) {
                     Icon(
                         Icons.Rounded.HelpOutline,
-                        contentDescription = "cookies.txt guide",
+                        contentDescription = "YouTube login guide",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -1036,10 +1036,10 @@ fun MediaLinkStudioScreen(
                     title = { Text("YouTube Bot Check Fix") },
                     text = {
                         Text(
-                            "If YouTube blocks anonymous downloads on your Wi-Fi:\n\n" +
-                                "1. Try switching briefly to Mobile Data or tap Update Engine.\n" +
-                                "2. Or export Netscape cookies.txt from YouTube in Chrome/Firefox (e.g. 'Get cookies.txt LOCALLY' extension).\n" +
-                                "3. Tap Import cookies.txt and pick that file — Caliber stores it privately on your device only."
+                            "If YouTube blocks a download on your network:\n\n" +
+                                "1. Tap Login to YouTube to sign in privately.\n" +
+                                "2. Or tap Update Engine and retry.\n" +
+                                "3. You can also import a cookies file — kept strictly on your phone."
                         )
                     },
                     confirmButton = {

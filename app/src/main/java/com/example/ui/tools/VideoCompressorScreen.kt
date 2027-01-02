@@ -107,7 +107,7 @@ fun VideoCompressorScreen() {
                         onClick = {
                             val uri = selectedUri ?: return@Button
                             isWorking = true
-                            statusMsg = "Compressing offline with FFmpeg..."
+                            statusMsg = "Compressing video..."
                             isError = false
                             scope.launch {
                                 val res = VideoToolsEngine.compressVideoToTargetSize(context, uri, targetMb, scaleWidth)

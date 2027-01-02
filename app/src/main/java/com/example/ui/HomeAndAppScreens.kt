@@ -1332,7 +1332,7 @@ private fun SettingsTabContent(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Download Engine", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Engine: ${remember { YoutubeDlMediaEngine.engineVersionLabel(context) }} · aria2c 16× turbo ready",
+                        "Engine: ${remember { YoutubeDlMediaEngine.engineVersionLabel(context) }} · Ready",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -1343,7 +1343,7 @@ private fun SettingsTabContent(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Auto-Update Engine (7 days)", style = MaterialTheme.typography.bodyMedium)
-                            Text("Silently updates yt-dlp Nightly in background.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Updates download engine automatically.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = autoUpdateEnabled,
@@ -1355,7 +1355,7 @@ private fun SettingsTabContent(
                     }
                     Text("Parallel Downloads", style = MaterialTheme.typography.labelMedium)
                     SelectablePillRow(
-                        options = listOf("1x", "2x", "3x Turbo"),
+                        options = listOf("1x", "2x", "3x Fast"),
                         selectedIndex = (maxParallel - 1).coerceIn(0, 2),
                         onSelected = { idx ->
                             maxParallel = idx + 1
