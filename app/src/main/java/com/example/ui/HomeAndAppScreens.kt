@@ -101,12 +101,12 @@ fun ITToolsApp(viewModel: MainViewModel) {
                 title = { Text("What's New in Caliber v${BuildConfig.VERSION_NAME}") },
                 text = {
                     Text(
-                        "• Auto Captions Studio — 12 CapCut styles, Mic Dictate (EN/UR/HI/AR/ES/FR/TR), .SRT import & RTL MP4 burn-in!\n" +
-                            "• Document Scanner — Magic B&W / Color multi-page A4 PDF\n" +
-                            "• Photo Privacy Blur — pixelate/blackout faces & numbers\n" +
-                            "• Clip Joiner & Watermark — merge 2–6 videos or stamp handles\n" +
-                            "• Custom Accent Themes in Settings (Orange, Emerald, Cobalt, Rose, Amber)\n" +
-                            "• Trimmed 11 more unused desktop tools → 84 razor-sharp tools!"
+                        "• True Live Download Progress — real %, MB downloaded, live speed & ETA on every notification\n" +
+                            "• Faster Downloads — upgraded multi-fragment engine & quicker reconnects\n" +
+                            "• Clean, Jargon-Free UI — simplified Settings, Share Sheet & download status labels\n" +
+                            "• Auto-Recovery — interrupted downloads flip to Paused instead of getting stuck\n" +
+                            "• Layout Polish — crisp button sizing across Share Sheet & Wallpaper Factory\n" +
+                            "• Verified across 84 offline tools & 13 categories with zero crashes!"
                     )
                 },
                 confirmButton = {

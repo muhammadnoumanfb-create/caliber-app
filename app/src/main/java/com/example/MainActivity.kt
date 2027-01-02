@@ -41,8 +41,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             ITToolsApp(viewModel = vm)
         }
-        // Pre-warm yt-dlp/FFmpeg/aria2c & check silent 7-day auto-update off the UI thread
+        // Pre-warm engine, recover any orphaned download rows & check silent 7-day auto-update off the UI thread
         lifecycleScope.launch(Dispatchers.IO) {
+            if (!com.example.notifications.MediaDownloadService.state.value.isDownloading) {
+                runCatching {
+                    com.example.data.AppDatabase.getInstance(applicationContext)
+                        .downloadDao()
+                        .markOrphanedAsPaused()
+                }
+            }
             YoutubeDlMediaEngine.preWarm(applicationContext)
             YoutubeDlMediaEngine.maybeAutoUpdateEngine(applicationContext)
             AppUpdateNotifier.maybeNotifyNewRelease(applicationContext)

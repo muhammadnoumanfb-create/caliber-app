@@ -136,15 +136,16 @@ internal fun WallpaperExportBar(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(modifier = Modifier.weight(1.25f)) {
+            Box(modifier = Modifier.weight(1.55f)) {
                 Button(
                     onClick = { showTargetMenu = true },
                     enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("wallpaper_apply_btn")
                 ) {
                     Icon(Icons.Rounded.Wallpaper, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (busy) "Working..." else "Set Wallpaper", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(5.dp))
+                    Text(if (busy) "Working..." else "Set Wallpaper", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
                 DropdownMenu(
                     expanded = showTargetMenu,
@@ -174,7 +175,8 @@ internal fun WallpaperExportBar(
             OutlinedButton(
                 onClick = onDownload,
                 enabled = !busy,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("wallpaper_download_btn")
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.weight(0.9f).height(48.dp).testTag("wallpaper_download_btn")
             ) {
                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))

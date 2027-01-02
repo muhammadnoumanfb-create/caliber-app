@@ -242,7 +242,7 @@ class QuickShareDownloadActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 val vidOptions = listOf(
-                                    Triple("Best", "best", "Max quality"),
+                                    Triple("Best", "best", "Highest"),
                                     Triple("1080p", "1080", "Full HD"),
                                     Triple("720p", "720", "HD"),
                                     Triple("480p", "480", "Small")

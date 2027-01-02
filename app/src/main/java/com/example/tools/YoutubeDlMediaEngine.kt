@@ -890,10 +890,18 @@ class YoutubeDlMediaEngine(private val context: Context) : MediaEngine {
         }
 
         fun engineVersionLabel(context: Context): String {
-            return runCatching {
+            val raw = runCatching {
                 YoutubeDL.getInstance().versionName(context.applicationContext)
                     ?: YoutubeDL.getInstance().version(context.applicationContext)
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Built-in engine"
+            }.getOrNull()?.trim().orEmpty()
+            if (raw.isBlank()) return "Built-in"
+            val dateMatch = Regex("""\d{4}\.\d{2}\.\d{2}""").find(raw)
+            if (dateMatch != null) return dateMatch.value
+            val cleaned = raw
+                .replace(Regex("""\b(yt-?dlp|nightly|stable|master|channel)\b""", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            return cleaned.ifBlank { "Built-in" }
         }
 
         fun maybeAutoUpdateEngine(context: Context) {

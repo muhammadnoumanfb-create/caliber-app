@@ -103,6 +103,9 @@ interface DownloadDao {
 
     @Query("DELETE FROM download_records WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED')")
     suspend fun clearFinished()
+
+    @Query("UPDATE download_records SET status = 'PAUSED', errorMessage = 'Interrupted — tap Resume to continue' WHERE status IN ('DOWNLOADING', 'QUEUED')")
+    suspend fun markOrphanedAsPaused()
 }
 
 @Dao
